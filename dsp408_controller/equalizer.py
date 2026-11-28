@@ -1,0 +1,109 @@
+"""Parametric EQ records and selectors shared by the supported DSP profiles."""
+
+from dataclasses import dataclass
+from math import log
+from struct import pack, unpack
+
+from .protocol import (
+    BLOCK_SIZE, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field,
+    crossover_frequency_word, frequency_hz,
+)
+
+FILTER_TYPES = ("peak", "low-shelf", "high-shelf", "lp6", "lp12", "hp6", "hp12", "allpass1", "allpass2")
+RECORD_SIZE = 6
+MIN_Q = 0.4
+MAX_Q = 128
+Q_STEP = 1.0596
+MAX_Q_SELECTOR = 100
+
+
+@dataclass(frozen=True)
+class PeqValues:
+    frequency_hz: float
+    gain_db: float
+    q: float
+    filter_type: str
+    bypassed: bool
+
+
+@dataclass(frozen=True)
+class PeqBand:
+    gain_raw: int
+    frequency_raw: int
+    q_raw: int
+    type_raw: int
+    bypassed: bool
+
+    @property
+    def gain_db(self) -> float:
+        return (self.gain_raw - 120) / 10
+
+    @property
+    def frequency_hz(self) -> float:
+        return frequency_hz(self.frequency_raw)
+
+    @property
+    def q(self) -> float:
+        return max(MIN_Q, MAX_Q / Q_STEP ** (MAX_Q_SELECTOR - self.q_raw))
+
+    @property
+    def filter_type(self) -> str:
+        return FILTER_TYPES[self.type_raw]
+
+    def write_args(self, band: int) -> tuple[int, ...]:
+        return tuple(pack("<BHHBBB", band, self.gain_raw, self.frequency_raw,
+                          self.q_raw, self.type_raw, self.bypassed))
+
+
+def peq_band_count(channel: int) -> int:
+    return 8 if channel < FIRST_OUTPUT else 9
+
+
+def peq_locations(firmware: str, channel: int) -> tuple[int, int]:
+    if firmware == FIR_FIRMWARE:
+        base = 80 + 138 * channel if channel < FIRST_OUTPUT else 604 + 108 * (channel - FIRST_OUTPUT)
+        return base, 1436 + 2 * channel
+    base = 94 + 140 * channel if channel < FIRST_OUTPUT else 600 + 104 * (channel - FIRST_OUTPUT)
+    return base, 1412 + 2 * channel
+
+
+def peq_blocks(firmware: str, channel: int, band: int | None = None) -> tuple[int, ...]:
+    base, mask = peq_locations(firmware, channel)
+    first = base + (band if band is not None else 0) * RECORD_SIZE
+    last = first + (1 if band is not None else peq_band_count(channel)) * RECORD_SIZE - 1
+    blocks = set(range(first // BLOCK_SIZE, last // BLOCK_SIZE + 1))
+    blocks.update((mask // BLOCK_SIZE, (mask + 1) // BLOCK_SIZE))
+    return tuple(sorted(blocks))
+
+
+def decode_peq_band(firmware: str, channel: int, band: int, blocks: dict[int, bytes]) -> PeqBand | None:
+    base, mask_address = peq_locations(firmware, channel)
+    record = _read_field(base + band * RECORD_SIZE, RECORD_SIZE, blocks)
+    mask = _read_field(mask_address, 2, blocks)
+    if record is None or mask is None:
+        return None
+    gain, frequency, q, filter_type = unpack("<HHBB", record)
+    if gain > 240 or frequency > 300 or q > MAX_Q_SELECTOR or filter_type >= len(FILTER_TYPES):
+        return None
+    return PeqBand(gain, frequency, q, filter_type, bool(int.from_bytes(mask, "little") & (1 << band)))
+
+
+def encode_peq_band(values: PeqValues, baseline: PeqBand) -> PeqBand:
+    if (type(values.gain_db) not in (int, float) or not -12 <= values.gain_db <= 12
+            or type(values.q) not in (int, float) or not MIN_Q <= values.q <= MAX_Q
+            or values.filter_type not in FILTER_TYPES or type(values.bypassed) is not bool):
+        raise DspError("invalid_peq")
+    if values.frequency_hz == baseline.frequency_hz:
+        frequency = baseline.frequency_raw
+    else:
+        frequency = crossover_frequency_word(values.frequency_hz)
+    gain_position = (values.gain_db + 12) * 10
+    gain = int(gain_position)
+    gain += gain_position - gain >= 0.5
+    q = baseline.q_raw
+    if values.q != baseline.q:
+        position = log(MAX_Q / values.q) / log(Q_STEP)
+        # The editor checks the first digit after rounding the position to ten decimal places.
+        fraction = f"{position:.10f}".partition(".")[2]
+        q = MAX_Q_SELECTOR - int(position + (fraction[0] >= "5"))
+    return PeqBand(gain, frequency, q, FILTER_TYPES.index(values.filter_type), values.bypassed)

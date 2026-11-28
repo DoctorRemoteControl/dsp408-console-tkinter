@@ -1,0 +1,202 @@
+# DSP408 Console
+
+The Python/Tkinter edition is a bilingual desktop app for the t.racks DSP408
+V0104 and FIR408 V0113P. [GitHub source](https://github.com/DoctorRemoteControl/dsp408-console-tkinter)
+The app reads gain, mute and live levels for four inputs and eight outputs.
+It also shows available limiter and clip indications and lets you edit gain and
+mute over LAN. LAN connections display device channel names next to their
+physical input and output IDs, using the configuration already read at
+startup. It also shows the active preset name and, if the DSP reports it,
+the selected slot from the startup reads. LAN and USB show delay and
+polarity for each channel and the available crossovers. Both firmware
+profiles offer LAN delay, polarity, crossover and parametric EQ editing. The
+interface is available in English and German.
+
+DSP408 V0104P opens in read-only meter mode over LAN or USB. It shows
+live levels, CLIP and the panel LIMIT indicator. The ratio and threshold
+words used for LIMIT are read at connection time.
+
+DSP204 and DSP206 V0104 and V0104P open the same read-only meter mode
+over LAN or USB. DSP204 displays InA, InB and Out1–4, and DSP206 displays
+InA, InB and Out1–6. The app reads only the settings blocks containing the
+output ratio and threshold words used by LIMIT. Reconnecting refreshes
+those values. If the packed meter value straddles the native CLIP
+threshold, the channel shows `CLIP?`.
+
+The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
+open the read-only meter view over USB. The view displays four inputs and
+four outputs, a shared input signal and CLIP status, and the editor's
+compressor/limiter indicator for each output. The two shared input statuses
+are read independently. The output indicators use the ratio bytes captured
+at connection time. Reconnecting refreshes the stored ratio values.
+
+## Start on Linux
+
+Use Python 3.11 or later with Tkinter. On Debian or Ubuntu, Tkinter is
+available in the python3-tk package. Run this command from the project folder.
+
+    python3 -m dsp408_controller
+
+You can also install the package into a virtual environment. On Debian
+or Ubuntu, install the `python3-venv` package if needed.
+
+    python3 -m venv .venv
+    .venv/bin/python -m pip install .
+    .venv/bin/dsp408-controller
+
+For LAN, enter the DSP's IP address and select **Connect**. The default port
+is 9761. Use one active controller session per DSP. Close other controlling
+applications before opening a direct connection to the same device. For DSP408
+V0104 and FIR408 V0113P, the app retries unanswered startup reads once on the
+same LAN connection. After three consecutive missing metadata replies, it
+proceeds to the configuration.
+An incomplete configuration pass restarts at block zero, with up to three
+passes. Three consecutive missing blocks end the attempt. Configuration is
+displayed after a complete pass. A damaged frame or invalid block reply
+ends the attempt and reports the cause.
+
+On DSP408 V0104 or FIR408 V0113P, enter a gain between −60 and +12 dB
+and select **Apply** or press Enter.
+The mute button shows the channel's current state and toggles it. The app
+waits for the DSP acknowledgment and reads the configuration block before
+updating the confirmed value. If the readback differs, it displays the actual
+value. An unanswered change or failed readback ends the session, so reconnect
+to check the stored values.
+
+Over LAN, open **Channel settings** to rename any input or output on both
+models. Names accept up to eight printable ASCII characters. Clear the
+field and apply to remove a name. The app compares the stored name before
+writing, then reads all eight bytes back after the DSP acknowledgment.
+
+Over LAN, open **Channel settings** to edit delay (0 to 680 ms) and
+polarity. Delay input is truncated to the device's 1/96 ms step as in the
+manufacturer's editor. High-pass and low-pass filters can be edited
+independently on DSP408 V0104 inputs and outputs and FIR408 V0113P outputs.
+Filter frequency is quantized to the device's steps.
+When saving a filter, the app first reads both filters and checks that
+they match the editor's starting values. If the DSP has changed, the
+editor displays the current values for review. Each crossover write
+verifies both filters from the DSP. FIR408 V0113P writes also preserve
+the selected filter's hidden Q index and verify both indices.
+
+Open **Parametric EQ** to load the selected channel's eight input or nine
+output bands. Over USB the values are read-only. Over LAN, select a band
+to set its frequency, Q, gain, filter type and bypass. The app rereads the
+band before saving so an external change can be reviewed. It then checks the
+complete band record and its bypass bit after the DSP acknowledges the write.
+Q values are displayed using a formula. Saving other fields preserves the
+DSP's original Q selector when the displayed Q is left unchanged.
+
+Open **Routing matrix** to see the four inputs feeding each output and
+their crosspoint gains. On LAN, select an output to apply its complete
+input assignment or change the gain of one input (−60 to 0 dB). The DSP408
+V0104 follows the documented editor's truncation. The FIR408 follows the
+OpenWrt controller's nearest-step gain rounding. USB displays the matrix
+in read-only mode. The app compares the full row before writing and checks
+the changed value and the other row values after the ACK.
+
+Open **Input gates** to view threshold, attack, release and hold for
+InA through InD on DSP408 V0104 and FIR408 V0113P. The app reads the
+records on demand. Over LAN, it checks the complete record before
+writing and verifies it after the ACK. Threshold uses 0.5 dB steps.
+Stored release and hold times below 10 ms are displayed as reported.
+Set both times to at least 10 ms to apply an edit. USB is read-only.
+
+Open **Output compressors** on DSP408 V0104 for Out1 through Out8 or
+**Input compressors** on FIR408 V0113P for InA through InD. Both support
+threshold, ratio, attack, release and knee. FIR408 adds frequency and
+type. The app preserves the device's internal FIR context and compares the
+full record before writing and after the ACK. USB is read-only.
+
+Open **Limiters** to view threshold, attack, release and knee for all
+outputs. FIR408 V0113P also reports a ratio selector. LAN edits are
+applied one output at a time. The app compares the complete record
+before writing and verifies it again after the ACK. USB and records
+with unsupported stored ratio or knee values are read-only.
+
+Over LAN, open **Presets** for the active preset, the factory preset F00
+and all user slots. DSP408 V0104 has 20 user slots and FIR408 V0113P has 19.
+Choose a populated slot and select **Load preset** to replace the active
+configuration. The app checks the slot before sending the recall. It then
+waits for the DSP acknowledgment, verifies the active slot and name, and
+reloads all configuration blocks before displaying the new settings.
+It checks the active slot and name again after the full read.
+An unconfirmed recall ends the session. Reconnect to verify the active state.
+
+To save the active settings, select a user slot and enter a name of 1 to
+14 printable ASCII characters. Confirm overwriting when the slot is
+occupied. The app checks the directory before naming and before starting
+the flash write. It then verifies slot occupancy and the saved name.
+This confirms the directory entry. Verifying every stored parameter
+requires loading the preset and reading its configuration. The V0104 U20
+selector follows the original editor and is verified in simulation.
+
+DSP408 V0104 meters use the firmware's CLIP thresholds. A sample at the shared
+boundary displays `CLIP?`. `LIM` follows the panel indicator using the
+compressor and limiter activity and the stored ratio and threshold. `LIM?`
+marks an unavailable setting needed to interpret an active event.
+
+During live LAN metering, a delayed reply temporarily clears the live values.
+The app waits briefly for the outstanding reply, retires it, and requests
+a fresh sample before displaying levels again. If either reply is missing
+for too long, reconnect. Verified settings and edits in progress stay visible
+while the app waits.
+
+For USB, choose **USB**, connect the DSP, then select **Refresh** and choose
+the device from the list. The app requires read and write access to the
+matching /dev/hidrawN node to exchange requests and replies. A local
+administrator can grant temporary access to the exact device node shown
+in the app.
+
+    sudo setfacl -m "u:$(id -un):rw" /dev/hidrawN
+
+Refresh the list after changing device permissions. USB displays settings and
+meters in read-only mode on DSP408 V0104 and FIR408 V0113P. Delay and polarity
+appear in the channel table for those two firmware versions.
+Open **Channel settings** to view each filter's current mode and frequency.
+On FIR408 V0113P, **Signal path** shows whether each output uses IIR or
+FIR. The selector is available over LAN on Out1 through Out8. The app
+checks that the current mode matches the displayed value, sends a single
+change, and confirms it by reading the mode back. USB shows the mode
+read-only.
+
+On FIR408 V0113P, **FIR generator** shows filter type, window, high-pass
+and low-pass frequencies, and tap count for all eight outputs. LAN
+editing is available on Out1, Out2 and Out8 for built-in filters. The app
+checks the stored record before writing and verifies all eight bytes
+after the DSP acknowledgment. The generator and the FIR/IIR selector are
+independent. USB and external filters are read-only.
+
+**Export FIR coefficients** reads the first 512 reported values for InA,
+InB or Out8 on FIR408 V0113P over LAN. The save dialog opens after all
+40 replies pass validation. The UTF-8 file contains one decimal per line,
+with enough precision to recover each original Float32 value. Longer
+filters are represented by their first 512 coefficients.
+
+Crossovers are available on DSP408 V0104 inputs and outputs and FIR408 V0113P
+outputs. USB reads only the configuration blocks needed for the displayed
+settings and uses the device's physical channel IDs.
+
+## Development
+
+    python3 -m unittest discover -v
+    xvfb-run -a python3 -m tests.gui_smoke
+
+GitHub Actions runs both commands on Ubuntu.
+[Verification workflow](.github/workflows/verify.yml)
+
+The suite uses simulated devices to exercise DSP408 V0104 and FIR408 V0113P
+settings and edits, the read-only meter profiles, late meter recovery, and
+USB reports. The GUI smoke test exercises gain, mute, timing, crossovers,
+FIR coefficient export and read-only metering.
+Read-only LAN access was tested on a physical DSP408 V0104. Physical write
+and USB session tests are pending.
+
+The firmware layouts, meter calculations and Linux USB checks follow
+DSP408-OpenWrt. The direct LAN startup follows the existing DSP408 Desktop
+controller and its Java/OSGi protocol references. The Python app runs
+independently of those projects.
+
+## License
+
+DSP408 Console is available under the MIT License. [License text](LICENSE)

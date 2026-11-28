@@ -1,0 +1,1064 @@
+"""Headless display smoke test. Run with xvfb-run -a python3 -m tests.gui_smoke."""
+
+import tkinter as tk
+from contextlib import nullcontext
+from gc import collect
+from struct import pack
+from threading import Event
+from tkinter import font, ttk
+from time import monotonic, sleep
+from unittest.mock import patch
+
+from dsp408_controller.links import UsbDevice
+from dsp408_controller.protocol import CHANNELS
+from dsp408_controller.ui import ControllerWindow
+from tests.test_session import LoopbackDsp, SimulatedUsb
+
+
+def wait(root, condition):
+    deadline = monotonic() + 8
+    while monotonic() < deadline:
+        root.update()
+        if condition():
+            return
+        sleep(0.01)
+    raise AssertionError("GUI did not reach the expected state")
+
+
+def check_language_switch_with_empty_choices():
+    root = tk.Tk()
+    app = None
+    try:
+        app = ControllerWindow(root)
+        assert app.editor.polarity.get() == ""
+        app.language_choice.set("Deutsch")
+        app.change_language()
+        assert app.editor.polarity.get() == ""
+        app.editor.polarity.current(1)
+        app.language_choice.set("English")
+        app.change_language()
+        assert app.editor.polarity.get() == "Inverted"
+    finally:
+        if app is not None:
+            root.after_cancel(app.poll_after)
+        root.destroy()
+
+
+def check_lan_connection():
+    with LoopbackDsp("DSP408 V0104") as peer:
+        peer.dsp.active_slot = 20
+        peer.dsp.config_overrides = {
+            2: b"Main Floor".ljust(14, b" "), 1304: b"Sub West", 296: b"Center  ",
+            150: pack("<HH", 0x8000, 6), 1300: pack("<H", 65280),
+            654: pack("<H", 1), 1398: pack("<H", 220),
+        }
+        peer.dsp.meter_overrides = {3: bytes.fromhex("35 3f 3c 35 3f 3b"), 36: b"\x01\x80"}
+        root = tk.Tk()
+        try:
+            app = ControllerWindow(root)
+            assert len(app.rows) == len(CHANNELS) == 12
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            assert app.connect_button.cget("text") == "Verbinden"
+            app.mode.set("USB")
+            app.change_mode()
+            assert app.refresh_button.winfo_manager() == "grid"
+            assert app.rows[11].apply_button.instate(("disabled",))
+            assert app.rows[11].mute_button.instate(("disabled",))
+            app.mode.set("LAN")
+            app.change_mode()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, lambda: app.firmware.get() == "DSP408 V0104")
+            assert app.editor_button.winfo_manager() == "grid"
+            assert app.rows[0].level.get() == "-6,02 dB"
+            assert app.rows[1].flags.get() == "CLIP"
+            assert app.rows[2].flags.get() == "CLIP?"
+            assert app.rows[4].flags.get() == "LIM"
+            assert app.rows[11].flags.get() == ""
+            assert app.rows[11].gain.get() == "-6,0 dB"
+            assert app.rows[11].mute.get() == "Stumm"
+            assert app.rows[11].label.get() == "Out8 · Sub West"
+            assert app.rows[2].label.get() == "InC · Center"
+            assert app.rows[0].label.get() == "InA"
+            preset_text = "Aktives Preset · U20 · Main Floor"
+            assert app.preset_text.get() == preset_text
+            assert app.rows[0].delay.get() == "0,063 ms"
+            assert app.rows[0].polarity.get() == "Invertiert"
+            assert app.rows[10].delay.get() == "680,000 ms"
+            assert app.rows[10].polarity.get() == "Normal"
+            app.editor_button.invoke()
+            assert app.editor.filters.winfo_manager() == "grid"
+            assert app.editor.delay_var.get() == "0,0625"
+            app.editor.hide()
+            app.language_choice.set("English")
+            app.change_language()
+            assert app.preset_text.get() == "Active preset · U20 · Main Floor"
+            assert app.rows[0].delay.get() == "0.063 ms"
+            assert app.rows[0].polarity.get() == "Inverted"
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            width, height = root.minsize()
+            root.geometry(f"{width}x{height}")
+            root.update()
+            last = app.rows[11].mute_button
+            last_bottom = last.winfo_rooty() + last.winfo_height()
+            name_widget = last.master.grid_slaves(row=int(last.grid_info()["row"]), column=0)[0]
+            label_font = font.Font(root=root, font=ttk.Style(root).lookup("Channel.TLabel", "font"))
+            assert label_font.measure("Out8 · WWWWWWWW") <= name_widget.winfo_width()
+            value_font = font.Font(root=root, font=ttk.Style(root).lookup("Panel.TLabel", "font"))
+            for column, value in ((7, "680,000 ms"), (8, "Invertiert")):
+                cell = last.master.grid_slaves(row=int(last.grid_info()["row"]), column=column)[0]
+                assert value_font.measure(value) <= cell.winfo_width()
+            assert last_bottom < app.mode_note.winfo_rooty(), "Out8 is clipped at the minimum window size"
+            out8 = app.rows[11]
+            out8.gain_input.set("-9,04")
+            poll_count = peer.dsp.requests.count((0x40, ()))
+            wait(root, lambda: peer.dsp.requests.count((0x40, ())) > poll_count)
+            assert out8.gain_input.get() == "-9,04"
+            out8.apply_button.invoke()
+            assert out8.gain.get() == "-6,0 dB"
+            wait(root, lambda: out8.gain.get() == "-9,0 dB")
+            assert out8.gain_input.get() == "-9,0"
+            assert "Änderung bestätigt" in app.status.get()
+            out8.gain_input.set("-8,00")
+            saved_status = app.status.get()
+            gate = Event()
+            peer.reply_gates[(0x40, ())] = gate
+            try:
+                with patch("dsp408_controller.session.REQUEST_TIMEOUT", 0.08):
+                    wait(root, lambda: app.meters_delayed)
+                    assert app.rows[0].level.get() == "—"
+                    assert "Warte auf frische Pegel" in app.mode_note.cget("text")
+                    assert out8.apply_button.instate(("disabled",))
+                    assert not app.connect_button.instate(("disabled",))
+                    assert out8.gain.get() == "-9,0 dB"
+                    assert out8.gain_input.get() == "-8,00"
+                    assert app.status.get() == saved_status
+                    assert app.preset_text.get() == preset_text
+                    assert app.rows[0].delay.get() == "0,063 ms"
+                    assert app.rows[0].polarity.get() == "Invertiert"
+                    gate.set()
+                    wait(root, lambda: not app.meters_delayed and app.rows[0].level.get() == "-6,02 dB")
+            finally:
+                gate.set()
+            assert out8.gain_input.get() == "-8,00"
+            assert app.status.get() == saved_status
+            assert not out8.apply_button.instate(("disabled",))
+            out8.mute_button.invoke()
+            wait(root, lambda: out8.mute.get() == "Offen")
+            assert peer.dsp.requests.count((0x34, (11, 190, 0))) == 1
+            assert peer.dsp.requests.count((0x35, (11, 0))) == 1
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert app.rows[0].level.get() == "—"
+            assert app.rows[0].delay.get() == "—"
+            assert app.rows[0].polarity.get() == "—"
+            assert app.rows[11].label.get() == "Out8"
+            assert app.connect_button.cget("text") == "Verbinden"
+            assert app.preset_text.get() == ""
+            assert app.preset_label.winfo_manager() == ""
+            peer.dsp.config_overrides.clear()
+            peer.dsp.active_slot = 0
+            app.connect_button.invoke()
+            wait(root, lambda: app.firmware.get() == "DSP408 V0104")
+            assert app.rows[11].label.get() == "Out8"
+            assert app.preset_text.get() == "Aktives Preset · F00"
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_mini_meter_view():
+    firmware = "4x4MINIPRO V010"
+    usb = SimulatedUsb(firmware)
+    usb.dsp.config_overrides[170] = b"\x01"
+    usb.dsp.meter_overrides = {0: bytes.fromhex("00 08 00"), 24: bytes((1, 2, 1))}
+    device = UsbDevice("/dev/hidraw99", "Simulated Mini Pro", True)
+    with patch("dsp408_controller.ui.list_usb_devices", return_value=[device]), \
+         patch("dsp408_controller.ui.HidLink.open", return_value=nullcontext(usb)):
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.mode.set("USB")
+            app.change_mode()
+            app.connect_button.invoke()
+            wait(root, lambda: app.firmware.get() == firmware)
+            assert app.mini_status.cget("text") == "Eingangssignal unbekannt · Eingangs-CLIP aktiv"
+            assert app.rows[0].level.get() == "0,00 dB"
+            assert app.rows[4].flags.get() == "COMP/LIM"
+            names = [row.label.get() for row in app.rows if any(widget.winfo_manager() for _, widget in row.widgets)]
+            assert names == ["InA", "InB", "InC", "InD", "Out1", "Out2", "Out3", "Out4"]
+            assert app.editor_button.winfo_manager() == ""
+            assert all(row.apply_button.instate(("disabled",)) for row in app.rows)
+            usb.dsp.meter_overrides[24] = bytes((0, 1, 2))
+            wait(root, lambda: app.mini_status.cget("text") == "Eingangssignal aktiv · Eingangs-CLIP unbekannt")
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert all(any(widget.winfo_manager() for _, widget in row.widgets) for row in app.rows)
+            assert app.mini_status.winfo_manager() == ""
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_v0104p_meter_view():
+    with LoopbackDsp("DSP408 V0104P") as peer:
+        peer.dsp.config_overrides[654] = pack("<H", 1)
+        peer.dsp.meter_overrides = {0: bytes.fromhex("35 3f 3a 35 3f 3b 35 3f 3c"), 36: b"\x01"}
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, lambda: app.firmware.get() == "DSP408 V0104P")
+            assert app.mode_note.cget("text") == "Live-Pegel · Lesemodus"
+            assert [row.flags.get() for row in app.rows[:5]] == ["", "CLIP?", "CLIP", "", "LIM"]
+            assert all(row.apply_button.instate(("disabled",)) and row.mute_button.instate(("disabled",))
+                       for row in app.rows)
+            assert app.editor_button.winfo_manager() == ""
+            assert app.presets_button.winfo_manager() == ""
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert {command for command, _ in peer.dsp.requests} == {0x10, 0x13, 0x27, 0x40}
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_compact_meter_view():
+    root = tk.Tk()
+    app = ControllerWindow(root)
+    try:
+        for firmware, output_count in (("DSP204 V0104P", 4), ("DSP206 V0104", 6)):
+            with LoopbackDsp(firmware) as peer:
+                peer.dsp.config_overrides[370] = pack("<H", 1)
+                peer.dsp.meter_overrides = {0: bytes.fromhex("35 3f 3b 35 3f 3a"), 12: bytes.fromhex("b4 3f cf"),
+                                            36: b"\x01"}
+                app.host.set(peer.server_address[0])
+                app.port.set(str(peer.server_address[1]))
+                app.connect_button.invoke()
+                wait(root, lambda: app.firmware.get() == firmware)
+                names = [row.label.get() for row in app.rows
+                         if any(widget.winfo_manager() for _, widget in row.widgets)]
+                assert names == ["InA", "InB", *(f"Out{i}" for i in range(1, output_count + 1))]
+                assert app.rows[0].flags.get() == "CLIP?"
+                assert app.rows[4].level.get() == "3.00 dB"
+                assert app.rows[4].flags.get() == "CLIP LIM"
+                assert app.mode_note.cget("text") == "Live meters · read-only"
+                assert app.rows[4].apply_button.master.winfo_manager() == ""
+                assert app.rows[4].apply_button.instate(("disabled",))
+                assert app.rows[4].mute_button.winfo_manager() == ""
+                assert app.editor_button.winfo_manager() == ""
+                assert app.presets_button.winfo_manager() == ""
+                app.connect_button.invoke()
+                wait(root, lambda: app.worker is None)
+                assert all(widget.winfo_manager() for row in app.rows for _, widget in row.widgets)
+                assert all(heading.winfo_manager() for _, heading in app.channel_headings)
+                assert {command for command, _ in peer.dsp.requests} == {0x10, 0x13, 0x27, 0x40}
+    finally:
+        root.after_cancel(app.poll_after)
+        root.destroy()
+
+
+def check_fir_channel_editor():
+    with LoopbackDsp("FIR408 V0113P") as peer:
+        peer.dsp.config_overrides[1344] = pack("<HHBBBB", 170, 214, 0, 13, 24, 36)
+        root = tk.Tk()
+        try:
+            app = ControllerWindow(root)
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.channel_controls)
+            assert app.editor_button.cget("text") == "Kanaleinstellungen …"
+            app.editor_button.invoke()
+            editor = app.editor
+            assert editor.window.state() == "normal"
+            assert editor.channel.current() == 0
+            assert editor.filters.winfo_manager() == ""
+            editor.delay_var.set("0,063")
+            editor.delay_button.invoke()
+            wait(root, lambda: app.rows[0].delay.get() == "0,063 ms")
+            editor.polarity.current(1)
+            editor.polarity_button.invoke()
+            wait(root, lambda: app.rows[0].polarity.get() == "Invertiert")
+            assert peer.dsp.requests.count((0x38, (0, 6, 0))) == 1
+            assert peer.dsp.requests.count((0x36, (0, 1))) == 1
+
+            editor.channel.current(11)
+            editor.channel.event_generate("<<ComboboxSelected>>")
+            root.update()
+            assert editor.filters.winfo_manager() == "grid"
+            assert editor.frequencies[0].get() == "1000,00"
+            editor.frequencies[1].delete(0, "end")
+            editor.frequencies[1].insert(0, "4000,0")
+            editor.modes[0].current(10)
+            editor.filter_buttons[0].invoke()
+            wait(root, lambda: app.crossovers[11][0].mode == 10)
+            assert peer.dsp.requests.count((0x32, (11, 170, 0, 10, 24))) == 1
+            assert editor.frequencies[1].get() == "4000,0"
+
+            peer.dsp.write_result = "mismatch"
+            editor.modes[0].current(20)
+            editor.filter_buttons[0].invoke()
+            wait(root, lambda: app.status_code[0] == "change_mismatch")
+            assert editor.modes[0].get() == "LR24"
+            assert editor.frequencies[1].get() == "4000,0"
+
+            peer.dsp.config_overrides[1344] = pack("<HHBBBB", 170, 170, 10, 20, 24, 21)
+            editor.filter_buttons[1].invoke()
+            wait(root, lambda: app.status_code[0] == "crossover_changed")
+            assert "Prüfe die aktuellen Werte" in app.status.get()
+            assert editor.frequencies[1].get() == "1000,00"
+            assert editor.modes[1].get() == "LR48"
+            assert not any(command == 0x31 for command, _ in peer.dsp.requests)
+            assert app.worker is not None
+
+            app.language_choice.set("English")
+            app.change_language()
+            assert editor.window.title() == "Channel settings…"
+            assert "Review the current values" in app.status.get()
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert editor.window.state() == "withdrawn"
+            assert app.editor_button.winfo_manager() == ""
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_parametric_eq():
+    with LoopbackDsp("DSP408 V0104") as peer:
+        peer.dsp.config_overrides = {1376: pack("<HHBB", 120, 170, 35, 0)}
+        root = tk.Tk()
+        callback_errors = []
+        root.report_callback_exception = lambda _typ, error, _trace: callback_errors.append(error)
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            assert app.eq_button.cget("text") == "Parametrischer EQ"
+            assert [args[0] for cmd, args in peer.dsp.requests if cmd == 0x27] == list(range(29))
+            app.eq_button.invoke()
+            eq = app.equalizer
+            wait(root, lambda: len(eq.bands) == 8)
+            eq.channel.current(11)
+            eq.channel.event_generate("<<ComboboxSelected>>")
+            wait(root, lambda: len(eq.bands) == 9)
+            eq.table.selection_set("8")
+            wait(root, lambda: eq.selected == 8)
+            assert eq.variables[0].get() == "1000,00"
+            assert eq.variables[1].get() == "2,97"
+            eq.variables[2].set("2,5")
+            eq.bypassed.set(True)
+            eq.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "change_confirmed")
+            assert eq.bands[8].gain_db == 2.5
+            assert eq.bands[8].bypassed
+            assert eq.variables[1].get() == "2,97"
+            assert (0x33, (11, 8, 145, 0, 170, 0, 35, 0, 1)) in peer.dsp.requests
+            writes = [args for cmd, args in peer.dsp.requests if cmd == 0x33]
+            peer.dsp.config_overrides[1434] = b"\x00\x00"
+            eq.variables[2].set("4,5")
+            eq.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "peq_stale")
+            assert eq.variables[2].get() == "2,5"
+            assert not eq.bypassed.get()
+            assert [args for cmd, args in peer.dsp.requests if cmd == 0x33] == writes
+            root.tk.call("ttk::combobox::Post", str(eq.channel))
+            popup = root.tk.call("ttk::combobox::PopdownWindow", str(eq.channel))
+            box = f"{popup}.f.l"
+            gate = Event()
+            peer.reply_gates[(0x40, ())] = gate
+            try:
+                with patch("dsp408_controller.session.REQUEST_TIMEOUT", 0.08):
+                    wait(root, lambda: app.meters_delayed)
+                    root.tk.call(box, "selection", "clear", 0, "end")
+                    root.tk.call(box, "selection", "set", 0)
+                    root.tk.call("ttk::combobox::LBSelected", box)
+                    root.update()
+                    assert eq.channel.current() == eq.index == 11
+                    gate.set()
+                    wait(root, lambda: not app.meters_delayed)
+            finally:
+                gate.set()
+            eq.table.selection_set("7")
+            eq.apply_button.invoke()
+            assert not app.change_pending
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert eq.window.state() == "withdrawn"
+            assert not callback_errors, callback_errors
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_routing_matrix():
+    with LoopbackDsp("DSP408 V0104") as peer:
+        peer.dsp.config_overrides = {792: pack("<HHHHH", 1, 280, 275, 260, 218)}
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            assert app.routing_button.cget("text") == "Routing-Matrix"
+            assert [args[0] for cmd, args in peer.dsp.requests if cmd == 0x27] == list(range(29))
+            app.routing_button.invoke()
+            matrix = app.routing
+            wait(root, lambda: len(matrix.rows) == 8)
+            assert [args[0] for cmd, args in peer.dsp.requests if cmd == 0x27][29:] == [
+                11, 13, 15, 16, 17, 18, 20, 22, 24, 26,
+            ]
+            assert matrix.table.item("6", "values") == ("Out3", "Ein · 0,0 dB", "Aus · -0,5 dB",
+                                                       "Aus · -2,0 dB", "Aus · -6,2 dB")
+            matrix.table.selection_set("6")
+            wait(root, lambda: matrix.output == 6)
+            matrix.route_values[3].set(True)
+            matrix.route_apply.invoke()
+            wait(root, lambda: matrix.rows[2].mask == 9)
+            assert (0x3A, (6, 9)) in peer.dsp.requests
+            matrix.input.current(3)
+            matrix.input.event_generate("<<ComboboxSelected>>")
+            wait(root, lambda: matrix.gain_input == 3)
+            assert matrix.gain.get() == "-6,2"
+            matrix.gain.set("-20,4")
+            matrix.gain_apply.invoke()
+            wait(root, lambda: matrix.rows[2].gains_raw[3] == 80)
+            assert matrix.gain.get() == "-20,0"
+            assert (0x41, (6, 3, 80, 0)) in peer.dsp.requests
+
+            peer.dsp.config_overrides[792] = pack("<HHHHH", 9, 270, 275, 260, 80)
+            matrix.route_values[3].set(False)
+            matrix.route_apply.invoke()
+            wait(root, lambda: app.status_code[0] == "matrix_stale")
+            assert matrix.rows[2].gains_db[0] == -1
+            assert matrix.route_values[3].get()
+            assert [args for cmd, args in peer.dsp.requests if cmd == 0x3A] == [(6, 9)]
+
+            matrix.table.selection_set("7")
+            matrix.route_apply.invoke()
+            assert not app.change_pending
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert matrix.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_usb_channel_view():
+    for firmware, phase, address, index, q in (
+        ("DSP408 V0104", 150, 698, 5, b""),
+        ("FIR408 V0113P", 148, 1344, 11, b"\x18\x24"),
+    ):
+        check_usb_profile(firmware, phase, address, index, q)
+        collect()
+
+
+def check_preset_dialog():
+    with LoopbackDsp("DSP408 V0104") as peer:
+        peer.dsp.preset_flags[19] = 0xFF
+        peer.dsp.preset_names[19] = b"Stage"
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_presets)
+            app.routing_button.invoke()
+            wait(root, lambda: len(app.routing.rows) == 8)
+            app.limiters_button.invoke()
+            wait(root, lambda: len(app.limiters.rows) == 8)
+            app.gates_button.invoke()
+            wait(root, lambda: len(app.gates.rows) == 4)
+            app.compressors_button.invoke()
+            wait(root, lambda: len(app.compressors.rows) == 8)
+            app.rows[0].gain_input.set("-43")
+            app.editor_button.invoke()
+            app.editor.name_var.set("Draft")
+            app.presets_button.invoke()
+            presets = app.presets
+            wait(root, lambda: len(presets.slots) == 21)
+            assert presets.active_text.get() == "Aktives Preset · F00"
+            presets.table.selection_set("2")
+            wait(root, lambda: presets.selected == 2)
+            assert presets.load_button.instate(("disabled",))
+            assert presets.table.item("2", "values") == ("U02", "—", "Leer")
+
+            presets.table.selection_set("20")
+            wait(root, lambda: presets.selected == 20)
+            peer.dsp.preset_names[19] = b"New stage"
+            presets.load_button.invoke()
+            wait(root, lambda: app.status_code[0] == "preset_stale")
+            assert presets.selected_text.get() == "U20 · New stage"
+            assert not any(command == 0x20 for command, _ in peer.dsp.requests)
+
+            peer.dsp.preset_configurations[20] = {16: b"Lead    ", 148: pack("<H", 250)}
+            ack, meter = Event(), Event()
+            peer.reply_gates[(0x20, (20,))] = ack
+            try:
+                presets.load_button.invoke()
+                wait(root, lambda: (0x20, (20,)) in peer.dsp.requests)
+                assert presets.load_button.instate(("disabled",))
+                assert app.rows[0].apply_button.instate(("disabled",))
+                peer.reply_gates[(0x40, ())] = meter
+                ack.set()
+                wait(root, lambda: app.status_code[0] == "preset_verified")
+                assert app.preset_text.get() == "Aktives Preset · U20 · New stage"
+                assert presets.active_text.get() == app.preset_text.get()
+                assert app.rows[0].label.get() == "InA · Lead"
+                assert app.rows[0].gain_input.get() == "-3,0"
+                assert app.routing.window.state() == "withdrawn"
+                assert app.limiters.window.state() == "withdrawn"
+                assert app.gates.window.state() == "withdrawn"
+                assert app.compressors.window.state() == "withdrawn"
+                assert app.editor.window.state() == "withdrawn"
+                assert app.rows[0].level.get() == "—"
+                assert app.rows[0].apply_button.instate(("disabled",))
+                meter.set()
+                wait(root, app.can_request_presets)
+                assert app.rows[0].level.get() != "—"
+                app.editor_button.invoke()
+                assert app.editor.name_var.get() == "Lead"
+                assert app.editor.name_baseline == b"Lead    "
+                assert peer.dsp.requests.count((0x20, (20,))) == 1
+            finally:
+                ack.set()
+                meter.set()
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert presets.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_usb_profile(firmware, phase, address, index, q):
+    usb = SimulatedUsb(firmware)
+    limiter_address, limiter_record = (658, pack("<5H", 15, 49, 499, 2, 167)) if q else (664, pack("<4H", 49, 499, 2, 167))
+    usb.dsp.config_overrides = {phase: pack("<HH", 1, 96), address: pack("<HHBB", 170, 300, 10, 20) + q,
+                                limiter_address: limiter_record}
+    device = UsbDevice("/dev/hidraw99", "Simulated DSP", True)
+    with patch("dsp408_controller.ui.list_usb_devices", return_value=[device]), \
+         patch("dsp408_controller.ui.HidLink.open", return_value=nullcontext(usb)):
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.mode.set("USB")
+            app.change_mode()
+            app.connect_button.invoke()
+            wait(root, app.channel_controls)
+            assert app.presets_button.winfo_manager() == ""
+            assert app.firmware.get() == firmware
+            assert app.rows[0].delay.get() == "1.000 ms"
+            assert app.rows[0].polarity.get() == "Inverted"
+            app.editor_button.invoke()
+            editor = app.editor
+            assert editor.channel.instate(("readonly",))
+            assert editor.read_only_label.cget("text") == "Read-only"
+            editor.channel.current(index)
+            editor.channel.event_generate("<<ComboboxSelected>>")
+            root.update()
+            assert editor.modes[0].get() == "LR24"
+            assert editor.frequencies[0].get() == "1000.00"
+            assert editor.frequencies[0].instate(("readonly",))
+            assert editor.modes[1].get() == "LR48"
+            assert editor.name_panel.winfo_manager() == ""
+            if firmware.startswith("FIR"):
+                assert editor.fir_mode_panel.winfo_manager() == "grid"
+                assert editor.fir_mode_display.get() == "IIR"
+            else:
+                assert editor.fir_mode_panel.winfo_manager() == ""
+            assert editor.fir_mode_button.winfo_manager() == ""
+            for button in (editor.delay_button, editor.polarity_button, *editor.filter_buttons):
+                assert button.winfo_manager() == ""
+                assert button.instate(("disabled",))
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            assert editor.read_only_label.cget("text") == "Lesemodus"
+            editor.hide()
+            app.eq_button.invoke()
+            eq = app.equalizer
+            wait(root, lambda: len(eq.bands) == 8)
+            assert eq.form.winfo_manager() == ""
+            assert eq.read_only.cget("text") == "Lesemodus"
+            assert eq.apply_button.instate(("disabled",))
+            eq.hide()
+            app.routing_button.invoke()
+            matrix = app.routing
+            wait(root, lambda: len(matrix.rows) == 8)
+            assert matrix.form.winfo_manager() == ""
+            assert matrix.read_only.cget("text") == "Lesemodus"
+            assert matrix.route_apply.instate(("disabled",))
+            assert matrix.gain_apply.instate(("disabled",))
+            matrix.hide()
+            app.limiters_button.invoke()
+            limiters = app.limiters
+            wait(root, lambda: len(limiters.rows) == 8)
+            assert limiters.rows[0].values.threshold_db == -6.5
+            assert limiters.form.winfo_manager() == ""
+            assert limiters.note.get() == "Lesemodus"
+            assert limiters.apply_button.instate(("disabled",))
+            limiters.hide()
+            app.gates_button.invoke()
+            gates = app.gates
+            wait(root, lambda: len(gates.rows) == 4)
+            assert gates.form.winfo_manager() == ""
+            assert gates.note.get() == "Lesemodus"
+            assert gates.apply_button.instate(("disabled",))
+            gates.hide()
+            app.compressors_button.invoke()
+            compressor = app.compressors
+            wait(root, lambda: len(compressor.rows) == (4 if firmware.startswith("FIR") else 8))
+            assert compressor.form.winfo_manager() == ""
+            assert compressor.note.get() == "Lesemodus"
+            assert compressor.apply_button.instate(("disabled",))
+            if firmware.startswith("FIR"):
+                compressor.hide()
+                app.fir_generator_button.invoke()
+                generator = app.fir_generator
+                wait(root, lambda: len(generator.rows) == 8)
+                right_edge = app.fir_generator_button.winfo_rootx() + app.fir_generator_button.winfo_width()
+                assert right_edge - root.winfo_rootx() <= min(root.winfo_width(), root.winfo_screenwidth())
+                assert generator.form.winfo_manager() == ""
+                assert generator.note.get() == "Lesemodus"
+            else:
+                assert app.fir_generator_button.winfo_manager() == ""
+            assert set(cmd for cmd, _ in usb.dsp.requests) == {0x10, 0x13, 0x2C, 0x27, 0x40}
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert editor.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_preset_store():
+    with LoopbackDsp("FIR408 V0113P") as peer:
+        peer.dsp.preset_flags[1] = 0xFF
+        peer.dsp.preset_names[1] = b"Existing"
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_presets)
+            app.rows[0].gain_input.set("-43,0")
+            app.presets_button.invoke()
+            presets = app.presets
+            wait(root, lambda: len(presets.slots) == 20)
+            assert presets.store_form.winfo_manager() == ""
+            presets.table.selection_set("1")
+            wait(root, lambda: presets.selected == 1)
+            assert presets.load_button.instate(("disabled",))
+            assert presets.save_button.instate(("disabled",))
+            presets.store_name.set("Bühne")
+            assert presets.save_button.instate(("disabled",))
+            presets.store_name.set("Stage")
+            assert presets.save_button.instate(("!disabled",))
+            ack = Event()
+            peer.reply_gates[(0x21, (1,))] = ack
+            try:
+                presets.save_button.invoke()
+                wait(root, lambda: (0x21, (1,)) in peer.dsp.requests)
+                assert presets.save_button.instate(("disabled",))
+                assert app.rows[0].apply_button.instate(("disabled",))
+                ack.set()
+                wait(root, lambda: app.status_code[0] == "preset_stored")
+            finally:
+                ack.set()
+            assert presets.slots[1].occupied and presets.slots[1].name == "Stage"
+            assert app.preset_text.get() == "Aktives Preset · U01 · Stage"
+            assert app.rows[0].gain_input.get() == "-43,0"
+            wait(root, app.can_request_presets)
+            assert presets.save_button.instate(("disabled",))
+
+            presets.table.selection_set("2")
+            wait(root, lambda: presets.selected == 2)
+            presets.store_name.set("New")
+            assert presets.save_button.instate(("disabled",))
+            assert "U02" in presets.overwrite_button.cget("text")
+            presets.overwrite_button.invoke()
+            assert presets.save_button.instate(("!disabled",))
+            peer.dsp.preset_names[1] = b"Changed"
+            presets.save_button.invoke()
+            wait(root, lambda: app.status_code[0] == "store_stale")
+            assert not presets.overwrite.get()
+            assert presets.save_button.instate(("disabled",))
+            assert presets.slots[2].name == "Changed"
+            assert [args for command, args in peer.dsp.requests if command == 0x21] == [(1,)]
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def main():
+    for check in (check_language_switch_with_empty_choices, check_lan_connection,
+                  check_mini_meter_view, check_v0104p_meter_view, check_compact_meter_view,
+                  check_fir_channel_editor, check_parametric_eq,
+                  check_routing_matrix, check_preset_dialog, check_preset_store, check_gates,
+                  check_limiters, check_compressors, check_channel_names, check_fir_mode, check_fir_generator,
+                  check_fir_export,
+                  check_usb_channel_view):
+        check()
+        # Collect the destroyed Tk root before the next network worker starts.
+        collect()
+    print("Tkinter LAN edits, FIR generator/export, dynamics, presets, and read-only LAN/USB meter views passed.")
+
+
+def check_fir_export():
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from tests.test_fir_export import RAW_VALUES, window_data
+
+    with TemporaryDirectory() as folder, LoopbackDsp("FIR408 V0113P") as peer:
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        destination = Path(folder, "Out8.txt")
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            app.fir_export_button.invoke()
+            export = app.fir_export
+            assert export.window.title() == "FIR-Koeffizienten exportieren"
+            export.channel.current(2)
+            peer.dsp.fir_window_data = window_data(11)
+            with patch("dsp408_controller.fir_export_ui.filedialog.asksaveasfilename", return_value="") as chooser:
+                export.export_button.invoke()
+                wait(root, lambda: app.status_code[0] == "fir_export_cancelled")
+                chooser.assert_called_once()
+                assert list(Path(folder).iterdir()) == []
+            with patch("dsp408_controller.fir_export_ui.filedialog.asksaveasfilename",
+                       return_value=str(destination)) as chooser:
+                export.export_button.invoke()
+                wait(root, lambda: app.status_code[0] == "fir_export_saved")
+                assert chooser.call_args.kwargs["initialfile"] == "DSP408-Out8-FIR-512.txt"
+                coeffs = map(float, destination.read_text(encoding="utf-8").splitlines())
+                assert pack("<512f", *coeffs) == RAW_VALUES
+            peer.dsp.fir_window_data[1181] = bytes([255]) * 52
+            with patch("dsp408_controller.fir_export_ui.filedialog.asksaveasfilename") as chooser:
+                export.export_button.invoke()
+                wait(root, lambda: app.status_code[0] == "fir_coefficients_unavailable")
+                chooser.assert_not_called()
+            assert app.can_request_settings()
+            assert not peer.dsp.received_write
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert export.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_fir_generator():
+    with LoopbackDsp("FIR408 V0113P") as peer:
+        peer.dsp.config_overrides.update({
+            596: pack("<BBHHH", 3, 10, 0, 300, 8),
+            812: pack("<BBHHH", 4, 255, 65535, 65535, 512),
+        })
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            app.fir_generator_button.invoke()
+            generator = app.fir_generator
+            wait(root, lambda: len(generator.rows) == 8)
+            assert generator.window.title() == "FIR-Generator"
+            assert generator.fields[0].get() == "19,69"
+            generator.table.selection_set("6")
+            wait(root, lambda: generator.selected == 6)
+            assert generator.form.winfo_manager() == ""
+            assert generator.table.item("6", "values") == ("Out3", "Extern", "—", "—", "—", "512")
+            generator.table.selection_set("4")
+            wait(root, lambda: generator.selected == 4)
+            generator.kind.current(0)
+            generator.fields[2].set("544")
+            generator.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "change_confirmed")
+            expected = pack("<BBHHH", 0, 10, 0, 300, 9)
+            assert (0x4B, (4, *expected)) in peer.dsp.requests
+            peer.dsp.config_overrides[596] = expected[:-2] + pack("<H", 10)
+            generator.fields[2].set("608")
+            generator.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "fir_generator_stale")
+            assert generator.fields[2].get() == "576"
+            assert sum(code == 0x4B for code, _ in peer.dsp.requests) == 1
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert generator.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_fir_mode():
+    with LoopbackDsp("FIR408 V0113P") as peer:
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            app.editor_button.invoke()
+            editor = app.editor
+            assert editor.fir_mode_panel.winfo_manager() == ""
+            editor.channel.current(11)
+            editor.channel.event_generate("<<ComboboxSelected>>")
+            wait(root, lambda: editor.fir_mode_display.get() == "IIR")
+            assert editor.fir_mode_panel.winfo_manager() == "grid"
+            editor.fir_mode_select.current(1)
+            editor.fir_mode_select.event_generate("<<ComboboxSelected>>")
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            assert editor.fir_mode_select.get() == "FIR"
+            editor.channel.current(10)
+            editor.apply_fir_mode()
+            assert not peer.dsp.received_write
+            editor.channel.current(11)
+            editor.fir_mode_button.invoke()
+            wait(root, lambda: app.status_code[0] == "fir_mode_verified")
+            assert editor.fir_mode_display.get() == "FIR"
+            assert (0x4C, (11, 1)) in peer.dsp.requests
+
+            peer.dsp.config_overrides[1342] = bytes((2,))
+            editor.fir_mode_select.current(0)
+            editor.fir_mode_select.event_generate("<<ComboboxSelected>>")
+            root.update()
+            editor.fir_mode_button.invoke()
+            wait(root, lambda: app.status_code[0] == "fir_mode_stale")
+            assert editor.fir_mode_display.get() == "Nicht verfügbar"
+            assert editor.fir_mode_select.winfo_manager() == ""
+            assert sum(code == 0x4C for code, _ in peer.dsp.requests) == 1
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert editor.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_channel_names():
+    with LoopbackDsp("DSP408 V0104") as peer:
+        peer.dsp.config_overrides[296] = b"Center  "
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            app.editor_button.invoke()
+            editor = app.editor
+            editor.channel.current(2)
+            editor.channel.event_generate("<<ComboboxSelected>>")
+            wait(root, lambda: editor.name_var.get() == "Center")
+            assert editor.name_button.instate(("disabled",))
+            editor.name_var.set("Bühne")
+            editor.name_button.invoke()
+            assert app.status_code[0] == "invalid_channel_name"
+            assert not peer.dsp.received_write
+            editor.name_var.set("Front L")
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            assert editor.name_var.get() == "Front L"
+            editor.channel.current(3)
+            editor.apply_name()
+            assert not peer.dsp.received_write
+            editor.channel.current(2)
+
+            peer.dsp.config_overrides[296] = b"Center\0\0"
+            editor.name_button.invoke()
+            wait(root, lambda: app.status_code[0] == "name_stale")
+            assert editor.name_var.get() == "Center"
+            assert not peer.dsp.received_write
+            editor.delay_var.set("42,125")
+            editor.name_var.set("Front L")
+            editor.name_button.invoke()
+            wait(root, lambda: app.status_code[0] == "name_verified")
+            assert app.rows[2].label.get() == "InC · Front L"
+            assert editor.channel.get() == "InC · Front L"
+            assert editor.delay_var.get() == "42,125"
+            assert (0x3D, (2, *b"Front L\0")) in peer.dsp.requests
+            editor.name_var.set("")
+            editor.name_button.invoke()
+            wait(root, lambda: app.rows[2].label.get() == "InC")
+            assert editor.channel.get() == "InC"
+            assert editor.name_button.instate(("disabled",))
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert editor.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_compressors():
+    with LoopbackDsp("FIR408 V0113P") as peer:
+        peer.dsp.config_overrides[542] = pack("<6HBB", 15, 9, 99, 4, 180, 0, 0xA5, 0)
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            app.compressors_button.invoke()
+            compressor = app.compressors
+            wait(root, lambda: len(compressor.rows) == 4)
+            assert compressor.window.title() == "Eingangskompressoren"
+            assert compressor.selected == 3
+            assert compressor.frequency.get() == "19,69"
+            assert compressor.type_field.current() == 0
+            compressor.threshold.set("-6,26")
+            compressor.type_field.current(9)
+            compressor.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "change_confirmed")
+            assert compressor.threshold.get() == "-6,5"
+            expected = pack("<6HBB", 15, 9, 99, 4, 167, 0, 0xA5, 9)
+            assert (0x30, (3, *expected)) in peer.dsp.requests
+            peer.dsp.config_overrides[542] = expected[:12] + bytes((0xDE, 9))
+            compressor.threshold.set("-30")
+            compressor.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "compressor_stale")
+            assert compressor.threshold.get() == "-6,5"
+            assert sum(cmd == 0x30 for cmd, _ in peer.dsp.requests) == 1
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert compressor.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_gates():
+    with LoopbackDsp("DSP408 V0104") as peer:
+        peer.dsp.config_overrides[444] = pack("<4H", 9, 0, 1, 180)
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            app.gates_button.invoke()
+            gates = app.gates
+            wait(root, lambda: len(gates.rows) == 4)
+            assert gates.window.title() == "Eingangsgates"
+            assert gates.table.heading("hold", "text") == "Haltezeit (ms)"
+            gates.table.selection_set("3")
+            wait(root, lambda: gates.input == 3)
+            assert [field.get() for field in gates.fields] == ["0,0", "10", "1", "2"]
+            gates.apply_button.invoke()
+            assert app.status_code[0] == "invalid_gate"
+            assert not peer.dsp.received_write
+            for field, value in zip(gates.fields, ("-65,25", "999", "3000", "999")):
+                field.set(value)
+            gates.table.selection_set("2")
+            gates.apply()
+            assert not peer.dsp.received_write
+            gates.table.selection_set("3")
+            gates.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "change_confirmed")
+            assert gates.fields[0].get() == "-65,0"
+            assert (0x3E, (3, *pack("<4H", 998, 2999, 998, 50))) in peer.dsp.requests
+            peer.dsp.config_overrides[444] = pack("<4H", 265, 2999, 998, 50)
+            gates.fields[0].set("-50")
+            gates.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "gate_stale")
+            assert gates.fields[1].get() == "266"
+            assert sum(cmd == 0x3E for cmd, _ in peer.dsp.requests) == 1
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert gates.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+def check_limiters():
+    with LoopbackDsp("FIR408 V0113P") as peer:
+        peer.dsp.config_overrides[1198] = pack("<5H", 15, 49, 499, 0, 220)
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            assert [args[0] for cmd, args in peer.dsp.requests if cmd == 0x27] == list(range(32))
+            app.limiters_button.invoke()
+            limits = app.limiters
+            wait(root, lambda: len(limits.rows) == 8)
+            assert limits.output == 9
+            assert limits.table.heading("limiter_threshold", "text") == "Schwelle (dB)"
+            assert limits.ratio.current() == 15
+            limits.fields[0].set("-6,26")
+            limits.fields[1].set("10")
+            limits.fields[2].set("100")
+            limits.fields[3].set("2")
+            limits.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "change_confirmed")
+            assert limits.fields[0].get() == "-6,5"
+            assert (0x3F, (9, *pack("<5H", 15, 9, 99, 2, 167))) in peer.dsp.requests
+            peer.dsp.config_overrides[1198] = pack("<5H", 0x010F, 9, 99, 0x0102, 167)
+            limits.fields[0].set("-7,5")
+            limits.apply_button.invoke()
+            wait(root, lambda: app.status_code[0] == "limiter_stale")
+            assert limits.table.item("9", "values") == ("Out6", "-6,5 dB", "271", "10", "100", "258")
+            assert limits.form.winfo_manager() == ""
+            assert limits.apply_button.instate(("disabled",))
+            assert sum(cmd == 0x3F for cmd, _ in peer.dsp.requests) == 1
+            app.connect_button.invoke()
+            wait(root, lambda: app.worker is None)
+            assert limits.window.state() == "withdrawn"
+        finally:
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,229 @@
+"""TCP and Linux hidraw links for DSP request and response payloads."""
+
+import os
+import re
+import select
+import socket
+import stat
+import struct
+import sys
+from collections import deque
+from dataclasses import dataclass
+from ipaddress import ip_address
+from pathlib import Path
+from time import monotonic
+from typing import Protocol
+
+from .protocol import START, DspError, FrameDecoder, decode_frame, encode_frame
+
+USB_NODE = re.compile(r"hidraw[0-9]+")
+USB_ID = "HID_ID=0003:00000168:00000821"
+USB_DESCRIPTOR = bytes.fromhex("05010900a101150025ff19012908954075088102190129089102c0")
+REPORT_SIZE = 64
+
+
+class Link(Protocol):
+    usb: bool
+
+    def send(self, data: bytes, deadline: float) -> None: ...
+    def receive(self, deadline: float) -> bytes: ...
+
+
+def remaining(deadline: float) -> float:
+    seconds = deadline - monotonic()
+    if seconds <= 0:
+        raise TimeoutError
+    return seconds
+
+
+class TcpLink:
+    usb = False
+
+    def __init__(self, sock: socket.socket):
+        self.socket = sock
+        self.decoder = FrameDecoder(strict=True)
+        self.messages: deque[bytes] = deque()
+
+    @classmethod
+    def open(cls, host: str, port: int) -> "TcpLink":
+        try:
+            ip_address(host)
+        except ValueError as exc:
+            raise DspError("invalid_address") from exc
+        if not isinstance(port, int) or not 1 <= port <= 65535:
+            raise DspError("invalid_port")
+        try:
+            sock = socket.create_connection((host, port), timeout=2.0)
+        except TimeoutError as exc:
+            raise DspError("connect_timeout") from exc
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            sock.close()
+            raise
+        return cls(sock)
+
+    def send(self, data: bytes, deadline: float) -> None:
+        self.socket.settimeout(remaining(deadline))
+        self.socket.sendall(encode_frame(data))
+
+    def receive(self, deadline: float) -> bytes:
+        remaining(deadline)
+        while not self.messages:
+            self.socket.settimeout(remaining(deadline))
+            data = self.socket.recv(4096)
+            if not data:
+                raise DspError("link_closed")
+            self.messages.extend(self.decoder.feed(data))
+        return self.messages.popleft()
+
+    def discard_pending(self) -> None:
+        # Replies already waiting cannot belong to the next request.
+        self.messages.clear()
+        deadline = monotonic() + 0.25
+        for _ in range(16):
+            if not self.decoder.pending and not select.select([self.socket], [], [], 0)[0]:
+                return
+            try:
+                self.socket.settimeout(remaining(deadline))
+                data = self.socket.recv(4096)
+            except TimeoutError as exc:
+                raise DspError("pending_replies") from exc
+            if not data:
+                raise DspError("link_closed")
+            self.decoder.feed(data)
+        raise DspError("pending_replies")
+
+    def __enter__(self) -> "TcpLink":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.socket.close()
+
+
+@dataclass(frozen=True)
+class UsbDevice:
+    path: str
+    name: str
+    accessible: bool
+
+
+def list_usb_devices(root: Path = Path("/sys/class/hidraw")) -> list[UsbDevice]:
+    if not sys.platform.startswith("linux"):
+        return []
+    devices = []
+    for entry in sorted(root.glob("hidraw*")):
+        if not USB_NODE.fullmatch(entry.name):
+            continue
+        device = entry / "device"
+        try:
+            metadata = (device / "uevent").read_text(errors="replace").splitlines()
+            if USB_ID not in metadata or (device / "report_descriptor").read_bytes() != USB_DESCRIPTOR:
+                continue
+        except (FileNotFoundError, PermissionError):
+            # A device may be unplugged while the list is refreshed.
+            continue
+        path = "/dev/" + entry.name
+        name = next((line[9:] for line in metadata if line.startswith("HID_NAME=")), "")
+        devices.append(UsbDevice(path, name or "USB DSP", os.access(path, os.R_OK | os.W_OK)))
+    return devices
+
+
+def hid_check(fd: int) -> None:
+    import fcntl
+
+    def read_ioctl(number: int, size: int) -> bytearray:
+        # _IOR('H', number, size) from linux/hidraw.h on generic Linux ABIs.
+        buffer = bytearray(size)
+        fcntl.ioctl(fd, (2 << 30) | (size << 16) | (ord("H") << 8) | number, buffer)
+        return buffer
+
+    if not stat.S_ISCHR(os.fstat(fd).st_mode):
+        raise DspError("unsupported_usb")
+    if struct.unpack("=IHH", read_ioctl(0x03, 8)) != (3, 0x0168, 0x0821):
+        raise DspError("unsupported_usb")
+    if struct.unpack("=I", read_ioctl(0x01, 4))[0] != len(USB_DESCRIPTOR):
+        raise DspError("unsupported_usb")
+
+    # HIDIOCGRDESC is _IOR but consumes the requested size in the struct header.
+    descriptor = bytearray(4100)
+    struct.pack_into("=I", descriptor, 0, len(USB_DESCRIPTOR))
+    fcntl.ioctl(fd, (2 << 30) | (len(descriptor) << 16) | (ord("H") << 8) | 0x02, descriptor)
+    if (struct.unpack_from("=I", descriptor)[0] != len(USB_DESCRIPTOR)
+            or descriptor[4:4 + len(USB_DESCRIPTOR)] != USB_DESCRIPTOR):
+        raise DspError("unsupported_usb")
+
+
+def wait_hid(fd: int, sending: bool, deadline: float) -> None:
+    # poll supports hidraw descriptors above select()'s FD_SETSIZE.
+    poll = select.poll()
+    events = select.POLLOUT if sending else select.POLLIN
+    poll.register(fd, events)
+    while True:
+        ready = poll.poll(max(1, round(remaining(deadline) * 1000)))
+        if not ready:
+            continue
+        flags = ready[0][1]
+        if flags & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
+            raise DspError("link_closed")
+        if flags & events:
+            return
+
+
+class HidLink:
+    usb = True
+
+    def __init__(self, fd: int):
+        self.fd = fd
+
+    @classmethod
+    def open(cls, path: str) -> "HidLink":
+        if not sys.platform.startswith("linux") or not path.startswith("/dev/") or not USB_NODE.fullmatch(path[5:]):
+            raise DspError("unsupported_usb")
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+        except PermissionError as exc:
+            raise DspError("usb_permission") from exc
+        try:
+            hid_check(fd)
+        except BaseException:
+            os.close(fd)
+            raise
+        return cls(fd)
+
+    def send(self, data: bytes, deadline: float) -> None:
+        simple = len(data) == 4 and data[:3] == b"\x00\x01\x01" and data[3] in (0x10, 0x13, 0x2C, 0x40)
+        block = len(data) == 5 and data[:4] == b"\x00\x01\x02\x27" and data[4] < 32
+        if not (simple or block):
+            raise DspError("unsupported_usb_request")
+        report = b"\x00" + encode_frame(data).ljust(REPORT_SIZE, b"\x00")
+        while True:
+            wait_hid(self.fd, True, deadline)
+            try:
+                written = os.write(self.fd, report)
+            except BlockingIOError:
+                continue
+            if written != len(report):
+                raise DspError("short_usb_write")
+            return
+
+    def receive(self, deadline: float) -> bytes:
+        while True:
+            wait_hid(self.fd, False, deadline)
+            try:
+                report = os.read(self.fd, REPORT_SIZE + 1)
+            except BlockingIOError:
+                continue
+            if not report:
+                raise DspError("link_closed")
+            if not 9 <= len(report) <= REPORT_SIZE or not report.startswith(START + b"\x01\x00"):
+                continue
+            payload = decode_frame(report[:report[4] + 8])
+            if payload is not None:
+                return payload
+
+    def __enter__(self) -> "HidLink":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        os.close(self.fd)

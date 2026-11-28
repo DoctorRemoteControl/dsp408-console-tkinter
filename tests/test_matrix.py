@@ -1,0 +1,91 @@
+import unittest
+from struct import pack
+from unittest.mock import patch
+
+from dsp408_controller.links import TcpLink
+from dsp408_controller.protocol import DspError
+from dsp408_controller.session import DspSession
+from tests.test_session import LoopbackDsp, SimulatedUsb
+
+
+class MatrixTests(unittest.TestCase):
+    def test_usb_reads_complete_matrix_on_demand_with_unique_blocks(self):
+        for firmware, word, expected in (
+            ("DSP408 V0104", 0xAA85, (11, 13, 15, 16, 17, 18, 20, 22, 24, 26)),
+            ("FIR408 V0113P", 0xAA05, (11, 13, 15, 16, 18, 20, 22, 24, 26)),
+        ):
+            with self.subTest(firmware=firmware):
+                link = SimulatedUsb(firmware)
+                link.dsp.config_overrides = {792: pack("<HHHHH", word, 0, 79, 81, 256)}
+                session = DspSession(link)
+                link.dsp.requests.clear()
+                matrix = session.read_matrix()
+                self.assertEqual(link.dsp.requests, [(0x27, (block,)) for block in expected])
+                self.assertEqual(len(matrix), 8)
+                self.assertEqual(matrix[2].mask, 5)
+                self.assertEqual(matrix[2].gains_db, (-60, -20.5, -19.9, -2.4))
+
+    def test_lan_writes_confirm_full_split_row_and_firmware_quantization(self):
+        for firmware, route_word, expected_word in (("DSP408 V0104", 0x0001, 218), ("FIR408 V0113P", 0x0001, 217)):
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
+                peer.dsp.config_overrides[792] = pack("<HHHHH", route_word, 280, 79, 81, 256)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    row = session.read_matrix()[2]
+                    status, actual = session.set_route(6, 9, row)
+                    self.assertEqual(status, "verified")
+                    self.assertEqual((actual.mask, actual.gains_db), (9, row.gains_db))
+                    selected = [(0x27, (15,)), (0x27, (16,))]
+                    self.assertEqual(peer.dsp.requests[-5:], [*selected, (0x3A, (6, 9)), *selected])
+                    status, result = session.set_matrix_gain(6, 3, -6.29, actual)
+                    self.assertEqual(status, "verified")
+                    self.assertEqual(result.gains_raw, (280, 79, 81, expected_word))
+                    self.assertEqual(peer.dsp.requests[-5:], [
+                        *selected, (0x41, (6, 3, expected_word, 0)), *selected,
+                    ])
+
+    def test_stale_companion_gain_refreshes_row_without_changing_route(self):
+        with LoopbackDsp("DSP408 V0104") as peer, TcpLink.open(*peer.server_address) as link:
+            session = DspSession(link)
+            before = session.read_matrix()[3]
+            peer.dsp.config_overrides[896] = pack("<HHHHH", 0x0100, 280, 0, 0, 0)
+            status, after = session.set_route(7, 2, before)
+            self.assertEqual(status, "stale")
+            self.assertEqual((after.mask, after.gains_db[0]), (0, 0))
+            self.assertFalse(peer.dsp.received_write)
+
+    def test_companion_mismatch_makes_acked_route_unverified(self):
+        with LoopbackDsp("FIR408 V0113P", write_result="paired-mismatch") as peer:
+            peer.dsp.config_overrides[792] = pack("<HHHHH", 1, 220, 180, 280, 80)
+            with TcpLink.open(*peer.server_address) as link:
+                session = DspSession(link)
+                status, row = session.set_route(6, 3, session.read_matrix()[2])
+                self.assertEqual(status, "mismatch")
+                self.assertEqual((row.mask, row.gains_raw), (3, (221, 180, 280, 80)))
+                self.assertEqual(len(session.read_meters()), 12)
+
+    def test_invalid_wire_values_and_unsupported_writes_never_send_edits(self):
+        link = SimulatedUsb("FIR408 V0113P")
+        link.dsp.config_overrides[576] = pack("<HHHHH", 0x10, 0, 0, 0, 0)
+        session = DspSession(link)
+        matrix = session.read_matrix()
+        self.assertIsNone(matrix[0])
+        link.dsp.requests.clear()
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.set_route(5, 3, matrix[1])
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.set_matrix_gain(5, 1, -6, matrix[1])
+        self.assertEqual(link.dsp.requests, [])
+
+    def test_missing_ack_or_readback_closes_session_without_replaying_matrix_write(self):
+        for behavior, error in (("no-ack", "write_unacknowledged"), ("no-readback", "readback_failed")):
+            with (self.subTest(behavior=behavior), LoopbackDsp("FIR408 V0113P", write_result=behavior) as peer,
+                  TcpLink.open(*peer.server_address) as link, patch("dsp408_controller.session.REQUEST_TIMEOUT", 0.1)):
+                peer.dsp.failed_readback_blocks = (16,)
+                session = DspSession(link)
+                before = session.read_matrix()[2]
+                with self.assertRaisesRegex(DspError, error):
+                    session.set_route(6, 15, before)
+                self.assertEqual(peer.dsp.requests.count((0x3A, (6, 15))), 1)
+                with self.assertRaisesRegex(DspError, "reconnect_required"):
+                    session.read_matrix()

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsp408-controller-python"
+version = "0.18.0"
+description = "DSP408 Console desktop app for the t.racks DSP408 and FIR408 (Python/Tkinter)"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+authors = [{name = "DoctorRemoteControl"}]
+
+[project.gui-scripts]
+dsp408-controller = "dsp408_controller.ui:main"
+
+[tool.setuptools.packages.find]
+include = ["dsp408_controller*"]
