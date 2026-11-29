@@ -76,6 +76,7 @@ def check_lan_connection():
             app.connect_button.invoke()
             wait(root, lambda: app.firmware.get() == "DSP408 V0104")
             assert app.editor_button.winfo_manager() == "grid"
+            assert not app.test_tone_button.winfo_manager()
             assert app.rows[0].level.get() == "-6,02 dB"
             assert app.rows[1].flags.get() == "CLIP"
             assert app.rows[2].flags.get() == "CLIP?"
@@ -217,6 +218,7 @@ def check_v0104p_meter_view():
             usb = SimulatedUsb(V0104P)
             dsp = usb.dsp if transport == "USB" else peer.dsp
             populate_v0104p_configuration(dsp)
+            dsp.config_overrides[1436] = pack("<HH", 3, 17)
             dsp.meter_overrides = {0: bytes.fromhex("35 3f 3a 35 3f 3b 35 3f 3c"), 36: b"\x01"}
             device = UsbDevice("/dev/hidraw99", "Simulated DSP", True)
             with patch("dsp408_controller.ui.list_usb_devices", return_value=[device]), \
@@ -237,7 +239,7 @@ def check_v0104p_meter_view():
                     assert all(row.apply_button.instate(("disabled",)) and row.mute_button.instate(("disabled",))
                                for row in app.rows)
                     assert all(button.winfo_manager() == "" for button in (
-                        app.eq_button, app.routing_button, app.presets_button, app.test_tone_button,
+                        app.eq_button, app.routing_button, app.presets_button,
                     ))
                     assert app.editor_button.winfo_manager() == "grid"
                     app.editor_button.invoke()
@@ -273,6 +275,38 @@ def check_v0104p_meter_view():
                         assert dialog.form.winfo_manager() == ""
                         assert dialog.apply_button.instate(("disabled",))
                         dialog.hide()
+
+                    assert app.test_tone_button.winfo_manager() == "grid"
+                    app.test_tone_button.invoke()
+                    tone = app.test_tone
+                    wait(root, lambda: tone.confirmed is not None)
+                    assert tone.window.title() == "Testton"
+                    assert tone.read_only_label.cget("text") == "Lesemodus"
+                    assert tone.read_only_label.winfo_manager() == "grid"
+                    assert tone.frequency_label.cget("text") == "Gespeicherte Sinusfrequenz"
+                    assert tone.source.get() == "Sinus"
+                    assert tone.frequency.get() == "1000 Hz"
+                    assert tone.source.instate(("disabled",))
+                    assert tone.frequency.instate(("disabled",))
+                    assert tone.apply_button.instate(("disabled",))
+                    assert not tone.apply_button.winfo_manager()
+                    assert not tone.refresh.instate(("disabled",))
+                    tone.apply()
+                    assert not app.change_pending
+
+                    dsp.config_overrides[1436] = pack("<HH", 1, 2)
+                    tone.refresh.invoke()
+                    wait(root, lambda: tone.confirmed is not None and tone.confirmed.source_raw == 1)
+                    assert tone.source.get() == "Rosa Rauschen"
+                    assert tone.frequency.get() == "31,5 Hz"
+                    app.language_choice.set("English")
+                    app.change_language()
+                    assert tone.window.title() == "Test tone"
+                    assert tone.read_only_label.cget("text") == "Read-only"
+                    assert tone.frequency_label.cget("text") == "Stored sine frequency"
+                    assert tone.source.get() == "Pink noise"
+                    assert tone.frequency.get() == "31.5 Hz"
+                    tone.hide()
 
                     app.connect_button.invoke()
                     wait(root, lambda: app.worker is None)
@@ -920,6 +954,7 @@ def check_compact_test_tone():
             app.test_tone_button.invoke()
             tone = app.test_tone
             wait(root, lambda: tone.confirmed is not None)
+            assert tone.frequency_label.cget("text") == "Sine frequency"
             assert "0x0103" in tone.source.get()
             assert tone.frequency.get() == "31.5 Hz"
             app.language_choice.set("Deutsch")

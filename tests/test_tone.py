@@ -97,10 +97,11 @@ class TestToneTests(unittest.TestCase):
                     with self.subTest(args=args), self.assertRaisesRegex(DspError, "invalid_test_tone"):
                         session.set_test_tone(*args)
                 self.assertEqual(peer.dsp.requests[request_count:], [])
-        with LoopbackDsp("DSP408 V0104") as peer, TcpLink.open(*peer.server_address) as link:
-            for unsupported_link, dsp in ((SimulatedUsb(firmware), None), (link, peer.dsp)):
-                session = DspSession(unsupported_link)
-                dsp = dsp if dsp is not None else unsupported_link.dsp
+        for unsupported in ("DSP408 V0104", "FIR408 V0113P"):
+            with self.subTest(firmware=unsupported), LoopbackDsp(unsupported) as peer, \
+                 TcpLink.open(*peer.server_address) as link:
+                session = DspSession(link)
+                dsp = peer.dsp
                 request_count = len(dsp.requests)
                 self.assertIsNone(session.test_tone)
                 with self.assertRaisesRegex(DspError, "read_only"):
@@ -108,6 +109,14 @@ class TestToneTests(unittest.TestCase):
                 with self.assertRaisesRegex(DspError, "read_only"):
                     session.set_test_tone(3, 17)
                 self.assertEqual(dsp.requests[request_count:], [])
+        link = SimulatedUsb(firmware)
+        session = DspSession(link)
+        request_count = len(link.dsp.requests)
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.read_test_tone()
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.set_test_tone(3, 17)
+        self.assertEqual(link.dsp.requests[request_count:], [])
 
     def test_uncertain_write_clears_confirmed_state_and_requires_reconnect(self):
         firmware, block, address = PROFILES[0]

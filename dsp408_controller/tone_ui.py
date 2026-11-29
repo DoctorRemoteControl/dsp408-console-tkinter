@@ -1,4 +1,4 @@
-"""Tk editor for the compact DSP's global test tone."""
+"""Tk dialog for the DSP's global test tone."""
 
 import tkinter as tk
 from dataclasses import dataclass
@@ -31,7 +31,8 @@ class TestToneEditor:
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(1, weight=1)
         controller.label(panel, "test_tone_source").grid(row=0, column=0, padx=(0, 12), pady=(0, 6), sticky="w")
-        controller.label(panel, "test_tone_frequency").grid(row=1, column=0, padx=(0, 12), sticky="w")
+        self.frequency_label = ttk.Label(panel)
+        self.frequency_label.grid(row=1, column=0, padx=(0, 12), sticky="w")
         self.source = Combobox(panel, width=24)
         self.source.grid(row=0, column=1, pady=(0, 6), sticky="ew")
         self.source.bind("<<ComboboxSelected>>", self.select_source)
@@ -45,6 +46,8 @@ class TestToneEditor:
         self.apply_button = ttk.Button(panel, command=self.apply)
         self.apply_button.grid(row=2, column=1, pady=(10, 0), sticky="e")
         controller.labels.append((self.apply_button, "apply"))
+        self.read_only_label = controller.label(panel, "read_only")
+        self.read_only_label.grid(row=2, column=1, pady=(10, 0), sticky="e")
         ttk.Label(panel, textvariable=controller.status, wraplength=345).grid(
             row=3, column=0, columnspan=2, pady=(6, 0), sticky="w",
         )
@@ -110,15 +113,24 @@ class TestToneEditor:
 
     def update_controls(self):
         ready = self.controller.can_request_test_tone()
-        editable = ready and self.confirmed is not None
+        read_only = self.controller.test_tone_read_only()
+        editable = ready and not read_only and self.confirmed is not None
         source = self.source.current()
+        frequency_key = "test_tone_stored_frequency" if read_only else "test_tone_frequency"
+        self.frequency_label.configure(text=self.controller.tr(frequency_key))
         self.refresh.configure(state="normal" if ready else "disabled")
         self.source.configure(state="readonly" if editable else "disabled")
         self.frequency.configure(state="readonly" if editable and source == SINE_SOURCE else "disabled")
         self.apply_button.configure(state="normal" if editable and source >= 0 else "disabled")
+        if read_only:
+            self.apply_button.grid_remove()
+            self.read_only_label.grid()
+        else:
+            self.read_only_label.grid_remove()
+            self.apply_button.grid()
 
     def apply(self):
-        if self.apply_button.instate(("disabled",)):
+        if self.controller.test_tone_read_only() or self.apply_button.instate(("disabled",)):
             return
         source = self.source.current()
         selector = self.frequency.current() if source == SINE_SOURCE and self.frequency_chosen else None

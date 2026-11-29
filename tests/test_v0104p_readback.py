@@ -3,10 +3,18 @@ from contextlib import contextmanager
 from struct import pack
 
 from dsp408_controller.links import TcpLink
+from dsp408_controller.protocol import DspError
 from dsp408_controller.session import DspSession
-from tests.test_session import LoopbackDsp, SimulatedUsb
+from tests.test_session import LoopbackDsp, SimulatedUsb, reply
 
 FIRMWARE = "DSP408 V0104P"
+TONE_REQUEST = bytes.fromhex("00 01 02 27 1c")
+# Addressed replies captured from the original V0104P ARM firmware (sine, selector 17).
+NATIVE_IDENTITY = bytes.fromhex("01 00 0e 13 44 53 50 34 30 38 20 56 30 31 30 34 50")
+NATIVE_TONE_REPLY = bytes.fromhex(
+    "01 00 32 24 1c 18 01 00 00 00 00 80 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+    "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 03 00 11 00 00 00 00 00 00 00 00 00"
+)
 
 
 def populate_v0104p_configuration(dsp):
@@ -31,7 +39,67 @@ def readback_transport(usb):
             yield link, peer.dsp
 
 
+def replay_responses(dsp, responses):
+    respond = dsp.respond
+
+    def respond_with_replay(request):
+        original = respond(request)
+        return responses.get(request, original)
+
+    dsp.respond = respond_with_replay
+
+
 class V0104PReadbackTests(unittest.TestCase):
+    def test_test_tone_reads_native_addressed_block_and_preserves_unknown_words(self):
+        for usb in (False, True):
+            with self.subTest(usb=usb), readback_transport(usb) as (link, dsp):
+                responses = {bytes.fromhex("00 01 01 13"): NATIVE_IDENTITY, TONE_REQUEST: NATIVE_TONE_REPLY}
+                replay_responses(dsp, responses)
+                session = DspSession(link)
+                requests = len(dsp.requests)
+                self.assertIsNone(session.test_tone)
+                observed = session.read_test_tone()
+                self.assertEqual((observed.source_raw, observed.sine_selector, observed.frequency_hz), (3, 17, 1000))
+                self.assertEqual(session.test_tone, observed)
+
+                responses[TONE_REQUEST] = NATIVE_TONE_REPLY[:41] + pack("<HH", 0x0103, 0xFF11) + NATIVE_TONE_REPLY[45:]
+                refreshed = session.read_test_tone()
+                self.assertEqual((refreshed.source_raw, refreshed.sine_selector, refreshed.frequency_hz),
+                                 (0x0103, 0xFF11, None))
+                self.assertEqual(session.test_tone, refreshed)
+                self.assertEqual(dsp.requests[requests:], [(0x27, (0x1C,))] * 2)
+
+    def test_test_tone_rejects_wrong_block_length_and_invalidates_cached_read(self):
+        for usb in (False, True):
+            for size in (47, 50):
+                with self.subTest(usb=usb, size=size), readback_transport(usb) as (link, dsp):
+                    responses = {TONE_REQUEST: NATIVE_TONE_REPLY}
+                    replay_responses(dsp, responses)
+                    session = DspSession(link)
+                    self.assertEqual(session.read_test_tone().frequency_hz, 1000)
+                    responses[TONE_REQUEST] = reply(0x24, b"\x1c" + NATIVE_TONE_REPLY[5:][:size].ljust(size, b"\0"))
+                    with self.assertRaisesRegex(DspError, "invalid_block"):
+                        session.read_test_tone()
+                    self.assertIsNone(session.test_tone)
+                    with self.assertRaisesRegex(DspError, "reconnect_required"):
+                        session.read_test_tone()
+
+    def test_test_tone_write_is_blocked_after_successful_read(self):
+        for usb in (False, True):
+            with self.subTest(usb=usb), readback_transport(usb) as (link, dsp):
+                replay_responses(dsp, {TONE_REQUEST: NATIVE_TONE_REPLY})
+                session = DspSession(link)
+                observed = session.read_test_tone()
+                requests = len(dsp.requests)
+                for args in ((0,), (1,), (2,), (3,), (3, 17)):
+                    with self.subTest(args=args), self.assertRaisesRegex(DspError, "read_only"):
+                        session.set_test_tone(*args)
+                for args in ((0, 0), (3, 17)):
+                    with self.subTest(args=args), self.assertRaisesRegex(DspError, "read_only"):
+                        session._query(0x39, args, compact_edit=True)
+                self.assertEqual(session.test_tone, observed)
+                self.assertEqual(dsp.requests[requests:], [])
+
     def test_crossovers_cover_each_physical_input_and_output(self):
         for usb in (False, True):
             with self.subTest(usb=usb), readback_transport(usb) as (link, dsp):

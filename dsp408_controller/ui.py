@@ -28,6 +28,7 @@ from .protocol import (
 from .routing import supports_compact_matrix
 from .routing_ui import MatrixEdit, RoutingEditor
 from .session import DspSession
+from .tone import supports_test_tone_read, supports_test_tone_write
 from .tone_ui import TestToneEdit, TestToneEditor
 from .widgets import Combobox
 
@@ -134,6 +135,7 @@ TEXT = {
     "test_tone": ("Test tone", "Testton"),
     "test_tone_source": ("Source", "Quelle"),
     "test_tone_frequency": ("Sine frequency", "Sinusfrequenz"),
+    "test_tone_stored_frequency": ("Stored sine frequency", "Gespeicherte Sinusfrequenz"),
     "test_tone_analog": ("Analog input", "Analogeingang"),
     "test_tone_pink": ("Pink noise", "Rosa Rauschen"),
     "test_tone_white": ("White noise", "Weißes Rauschen"),
@@ -1291,9 +1293,12 @@ class ControllerWindow:
 
     def test_tone_controls(self):
         return (
-            self.mode.get() == "LAN" and self.firmware.get() in COMPACT_METER_LAYOUTS
+            supports_test_tone_read(self.firmware.get(), usb=self.mode.get() != "LAN")
             and bool(self.settings) and not self.stopped.is_set()
         )
+
+    def test_tone_read_only(self):
+        return not supports_test_tone_write(self.firmware.get(), usb=self.mode.get() != "LAN")
 
     def can_request_test_tone(self):
         return self.test_tone_controls() and not self.change_pending and not self.meters_delayed

@@ -428,7 +428,7 @@ class SessionTests(unittest.TestCase):
                         (session.set_fir_mode, (4, "fir", "iir")), (session.set_fir_generator, (4, None, None)),
                         (session.set_test_tone, (1,)),
                         (session.recall_preset, (None,)), (session.read_presets, ()),
-                        (session.read_peq, (0,)), (session.read_matrix, ()), (session.read_test_tone, ()),
+                        (session.read_peq, (0,)), (session.read_matrix, ()),
                         (session.read_fir_generators, ()), (session.read_fir_coefficients, (0,)),
                     ):
                         with self.subTest(method=method.__name__), self.assertRaisesRegex(DspError, "read_only"):

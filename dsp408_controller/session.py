@@ -39,7 +39,10 @@ from .routing import (
     MatrixRow, decode_matrix_row, matrix_blocks, matrix_gain_word, matrix_input_count,
     matrix_output_indices, supports_compact_matrix,
 )
-from .tone import ANALOG_SOURCE, SINE_FREQUENCIES_HZ, SINE_SOURCE, TestToneState
+from .tone import (
+    ANALOG_SOURCE, CLASSIC_TEST_TONE_OFFSET, SINE_FREQUENCIES_HZ, SINE_SOURCE, TestToneState,
+    supports_test_tone_read, supports_test_tone_write,
+)
 
 FIR_WINDOWS = (0, 157, 315, 472, 630, 708, 787, 866, 945, 1024, 1102, 1181)
 LAN_STARTUP_READS = (0x10, 0x13, 0x2C, 0x22, 0x14, 0x29, 0x56, 0x27)
@@ -112,7 +115,7 @@ class DspSession:
 
     @property
     def compact_test_tone(self) -> bool:
-        return not self.link.usb and self.firmware in COMPACT_METER_LAYOUTS
+        return supports_test_tone_write(self.firmware, usb=self.link.usb)
 
     @property
     def test_tone(self) -> TestToneState | None:
@@ -471,17 +474,21 @@ class DspSession:
         blocks = self._read_blocks(matrix_blocks(self.firmware))
         return tuple(decode_matrix_row(self.firmware, output, blocks) for output in matrix_output_indices(self.firmware))
 
-    def _check_test_tone(self) -> None:
-        if not self.compact_test_tone:
+    def _check_test_tone(self, *, write: bool = False) -> None:
+        supported = self.compact_test_tone if write else supports_test_tone_read(self.firmware, usb=self.link.usb)
+        if not supported:
             raise DspError("read_only")
         if self._needs_reconnect:
             raise DspError("reconnect_required")
 
     def _read_test_tone(self) -> TestToneState:
-        profile = COMPACT_METER_LAYOUTS[self.firmware]
-        block = profile.block_count - 1
+        if self.firmware == CLASSIC_READ_ONLY_FIRMWARE:
+            block, offset = CLASSIC_PROFILE.block_count - 1, CLASSIC_TEST_TONE_OFFSET
+        else:
+            profile = COMPACT_METER_LAYOUTS[self.firmware]
+            block, offset = profile.block_count - 1, profile.test_tone_offset
         data = self._read_blocks((block,))[block]
-        return TestToneState(*unpack_from("<HH", data, profile.test_tone_offset))
+        return TestToneState(*unpack_from("<HH", data, offset))
 
     def read_test_tone(self) -> TestToneState:
         self._check_test_tone()
@@ -494,7 +501,7 @@ class DspSession:
         return self._test_tone
 
     def set_test_tone(self, source: int, sine_selector: int | None = None) -> TestToneState:
-        self._check_test_tone()
+        self._check_test_tone(write=True)
         if type(source) is not int or not ANALOG_SOURCE <= source <= SINE_SOURCE:
             raise DspError("invalid_test_tone")
         if sine_selector is not None and (
