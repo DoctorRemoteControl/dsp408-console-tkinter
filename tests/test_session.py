@@ -19,6 +19,7 @@ def reply(command, data=b""):
 CLASSIC_INPUT_LINKS = (154, 294, 434, 574)
 CLASSIC_OUTPUT_LINKS = (678, 782, 886, 990, 1094, 1198, 1302, 1406)
 FIR_OUTPUT_LINKS = (674, 782, 890, 998, 1106, 1214, 1322, 1430)
+FIR_GAIN_ADDRESSES = (146, 284, 422, 560, 668, 776, 884, 992, 1100, 1208, 1316, 1424)
 
 
 def set_classic_link_bank(dsp, addresses, words):
@@ -149,9 +150,12 @@ class SimulatedDsp:
             return None if self.write_result == "no-ack" else reply(1)
         if command in (0x34, 0x35):
             self.received_write = True
-            if args[0] != 11:
+            if command == 0x34 and self.firmware == "FIR408 V0113P" and 0 <= args[0] < 11:
+                if self.write_result != "mismatch":
+                    self.config_overrides[FIR_GAIN_ADDRESSES[args[0]]] = bytes(args[1:])
+            elif args[0] != 11:
                 raise AssertionError("fixture expects an Out8 edit")
-            if self.write_result != "mismatch":
+            elif self.write_result != "mismatch":
                 if command == 0x34:
                     self.out8_raw = int.from_bytes(bytes(args[1:]), "little")
                 else:

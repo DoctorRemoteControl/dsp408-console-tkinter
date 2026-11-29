@@ -9,7 +9,7 @@ const { createInterface } = require("node:readline");
 const test = require("node:test");
 const { chromium } = require("playwright-core");
 
-test("installed USB channel controls write and read back the FIR408 processing records", async t => {
+test("installed USB console writes and reads back FIR408 gain and dynamics", async t => {
   const interpreter = process.env.DSP_MODULE_PYTHON || (process.env.DSP_LAUNCHER
     ? path.join(path.dirname(process.env.DSP_LAUNCHER), "python") : "python3");
   const fixture = `
@@ -44,6 +44,14 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   await page.locator(".host-fields select").nth(1).selectOption("/dev/hidraw-test");
   await page.locator("#host-connect").click();
   await page.locator('#connection[data-state="online"]').waitFor();
+  for (const [channel, value] of [["InD", "-7"], ["Out6", "-9"]]) {
+    const strip = page.locator(`.channel[data-channel="${channel}"]`);
+    await strip.locator(".strip-disclosure").click();
+    await strip.getByRole("slider").fill(value);
+    await strip.locator(".gain-form button").click();
+    await strip.getByText(/Verstärkung bestätigt/).waitFor();
+    assert.equal(await strip.locator(".gain-now").textContent(), value + ",0 dB");
+  }
   await page.locator("#nav-channel").click();
   for (const [channel, shortcut, selector, value] of [
     ["InD", "Kompressor", "#channel-input-compressor", "-18"],
