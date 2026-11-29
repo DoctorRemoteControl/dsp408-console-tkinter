@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from hashlib import sha256
 from struct import pack, unpack_from
 from threading import Event
 from time import monotonic
@@ -19,7 +20,10 @@ from .fir_generator import (
     GENERATOR_OUTPUTS, FirGeneratorState, FirGeneratorValues, decode_generator, encode_generator, generator_blocks,
 )
 from .gates import GateState, GateValues, decode_gate, encode_gate, gate_blocks, gate_indices
-from .links import Link, TcpLink, remaining
+from .link_groups import (
+    Endpoint, LinkEdit, LinkEditLayout, LinkEditPlan, LinkEditRequest, link_edit_layout, supports_link_edit,
+)
+from .links import HidLink, Link, TcpLink, remaining
 from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limiter, limiter_blocks, limiter_indices
 from .mini import MiniPresetSlot, MiniSettings, channel_name as mini_name, decode_mini_settings
 from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_name, slot_count
@@ -55,13 +59,14 @@ METER_GRACE_TIMEOUT = 1.2
 STARTUP_READ_TIMEOUT = 0.5
 PRESET_ACK_TIMEOUT = 10.0
 FIR_EXPORT_TIMEOUT = 10.0
+LINK_EDIT_ACK_TIMEOUT = 10.0
 MAX_CONFIGURATION_PASSES = 3
 MAX_CONSECUTIVE_MISSES = 3
 DynamicsState = TypeVar("DynamicsState", GateState, CompressorState, LimiterState)
 
 
 class DspSession:
-    def __init__(self, link: Link, cancelled: Event | None = None):
+    def __init__(self, link: Link, cancelled: Event | None = None, *, pending_link_edit: bool = False):
         self.link = link
         self.cancelled = cancelled
         self._needs_reconnect = False
@@ -101,8 +106,9 @@ class DspSession:
         else:
             active_slot = self._read_lan_startup(fir, consecutive_misses=0 if system_info else 1)
             self._blocks = self._read_lan_configuration()
-            self._discard_tcp_replies()
-            self._query(0x12, reply_command=0x01, matches=lambda data: len(data) == 4)
+            if not (pending_link_edit and supports_link_edit(self.firmware, usb=link.usb)):
+                self._discard_tcp_replies()
+                self._query(0x12, reply_command=0x01, matches=lambda data: len(data) == 4)
             self.channel_name_records = read_channel_name_records(self.firmware, self._blocks)
             preset_name = decode_active_preset_name(self._blocks)
             if active_slot is not None or preset_name is not None:
@@ -156,6 +162,98 @@ class DspSession:
                 groups[start:start + len(bank)] = bank
         return tuple(groups)
 
+    def _link_edit_layout(self) -> LinkEditLayout:
+        if self._needs_reconnect:
+            raise DspError("reconnect_required")
+        if not self.link_edit_endpoint or not supports_link_edit(self.firmware, usb=self.link.usb):
+            raise DspError("read_only")
+        return link_edit_layout(self.firmware)
+
+    @property
+    def link_edit_endpoint(self) -> Endpoint | None:
+        return self.link.endpoint if isinstance(self.link, (TcpLink, HidLink)) else None
+
+    def read_editable_link_groups(self) -> tuple[LinkGroup | None, ...]:
+        layout = self._link_edit_layout()
+        return layout.groups(layout.masks(self._read_blocks(layout.mask_blocks)))
+
+    def _link_edit_slot(self, layout: LinkEditLayout) -> int:
+        self._discard_tcp_replies()
+        reply = self._query(0x14, matches=lambda data: len(data) == 5 and data[4] <= layout.max_slot,
+                            link_edit=True, retry=False)
+        return reply[4]
+
+    def _link_edit_snapshot(self, layout: LinkEditLayout) -> tuple[int, dict[int, bytes], bytes]:
+        slot = self._link_edit_slot(layout)
+        blocks = self._read_blocks(range(layout.block_count))
+        if self._link_edit_slot(layout) != slot:
+            raise DspError("link_edit_stale")
+        return slot, blocks, b"".join(blocks.values())
+
+    def plan_link_edit(self, operation: str, selected: tuple[int, ...]) -> LinkEditPlan:
+        layout = self._link_edit_layout()
+        slot, blocks, data = self._link_edit_snapshot(layout)
+        edit = LinkEdit.prepare(layout, LinkEditRequest(operation, selected), layout.masks(blocks))
+        taps = layout.projected_fir_taps(edit.masks_after(len(edit.rows)), data)
+        return LinkEditPlan(edit, self.firmware, self.link_edit_endpoint, slot, sha256(data).hexdigest(),
+                            edit.stable_hash(layout, data), taps)
+
+    def apply_link_edit(self, plan: LinkEditPlan, *, resume: bool = False) -> tuple[LinkGroup | None, ...]:
+        layout = self._link_edit_layout()
+        if plan.firmware != self.firmware or plan.endpoint != self.link_edit_endpoint:
+            raise DspError("link_edit_device")
+        if self._needs_meter_after_preset:
+            raise DspError("preset_waiting_for_meter")
+        edit = LinkEdit.prepare(layout, plan.edit.request, plan.edit.before)
+        if edit != plan.edit:
+            raise DspError("link_edit_stale")
+        slot, blocks, data = self._link_edit_snapshot(layout)
+        step = edit.progress(layout.masks(blocks))
+        if (slot != plan.active_slot or edit.stable_hash(layout, data) != plan.stable_hash
+                or (step == 0 and sha256(data).hexdigest() != plan.snapshot_hash)
+                or (step != 0 and not resume)):
+            raise DspError("link_edit_stale")
+        target = edit.masks_after(len(edit.rows))
+        if layout.projected_fir_taps(target, data) != plan.fir_taps:
+            raise DspError("link_edit_stale")
+
+        try:
+            for step, row in enumerate(edit.rows[step:], step + 1):
+                if self._link_edit_slot(layout) != plan.active_slot:
+                    raise DspError("link_edit_stale")
+                self._write_link_edit_command(0x3B, row)
+                if layout.masks(self._read_blocks(layout.mask_blocks)) != edit.masks_after(step):
+                    raise DspError("link_edit_stale")
+            if self._link_edit_slot(layout) != plan.active_slot:
+                raise DspError("link_edit_stale")
+            self._write_link_edit_command(0x12, ())
+            slot, blocks, data = self._link_edit_snapshot(layout)
+            if (slot != plan.active_slot or layout.masks(blocks) != target
+                    or edit.stable_hash(layout, data) != plan.stable_hash
+                    or layout.projected_fir_taps(target, data) != plan.fir_taps):
+                raise DspError("link_edit_stale")
+        except InterruptedError:
+            self._needs_reconnect = True
+            raise
+        except (DspError, OSError) as exc:
+            self._needs_reconnect = True
+            raise DspError("link_edit_interrupted") from exc
+
+        self._blocks = blocks
+        if self.compact_scalars:
+            self.settings = decode_compact_scalars(self.firmware, blocks)
+        elif not self.meter_only:
+            self.settings = decode_settings(self.firmware, blocks, include_timing=True)
+            self.channel_name_records = read_channel_name_records(self.firmware, blocks)
+            self.fir_modes = self._decode_fir_modes()
+            self.active_preset = ActivePreset(slot, decode_active_preset_name(blocks))
+        return layout.groups(target)
+
+    def _write_link_edit_command(self, command: int, args: tuple[int, ...]) -> None:
+        self._prepare_write()
+        self._query(command, args, reply_command=0x01, matches=lambda data: data == b"\x01\x00\x01\x01",
+                    retry=False, timeout=LINK_EDIT_ACK_TIMEOUT, link_edit=True, strict_reply=True)
+
     def _discard_tcp_replies(self) -> None:
         if isinstance(self.link, TcpLink):
             self.link.discard_pending()
@@ -195,9 +293,14 @@ class DspSession:
         optional: bool = False, retry: bool = True,
         timeout: float | None = None,
         on_delayed: Callable[[], None] | None = None, compact_edit: bool = False,
+        link_edit: bool = False, strict_reply: bool = False,
     ) -> bytes:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
+        checked_link_edit = (link_edit and supports_link_edit(self.firmware, usb=self.link.usb)
+                             and (command, len(args)) in ((0x14, 0), (0x3B, 2), (0x12, 0)))
+        if command == 0x3B and not checked_link_edit:
+            raise DspError("read_only")
         if command == 0x39:
             # Test tone writes require validation and readback in set_test_tone.
             raise DspError("read_only")
@@ -212,18 +315,20 @@ class DspSession:
         mini_preset_read = self.firmware in MINI_FIRMWARE and self.link.usb and (
             (command in (0x14, 0x22) and not args) or (command == 0x29 and len(args) == 1 and 0 <= args[0] < 30)
         )
-        if self.meter_only and command not in (0x27, 0x40) and not (compact_write or mini_preset_read):
+        if self.meter_only and command not in (0x27, 0x40) and not (compact_write or mini_preset_read or checked_link_edit):
             raise DspError("read_only")
         expected = command if reply_command is None else reply_command
         attempts = 2 if retry and not self.link.usb and command in LAN_STARTUP_READS else 1
         payload = bytes((0, 1, len(args) + 1, command, *args))
         return self._exchange(payload, expected, matches=matches, optional=optional, attempts=attempts,
-                              timeout=timeout, on_delayed=on_delayed)
+                              timeout=timeout, on_delayed=on_delayed, strict_reply=strict_reply,
+                              mini_link_edit=checked_link_edit and isinstance(self.link, HidLink))
 
     def _exchange(
         self, payload: bytes, expected: int, *, matches: Callable[[bytes], bool] | None = None,
         optional: bool = False, attempts: int = 1,
-        timeout: float | None = None, on_delayed: Callable[[], None] | None = None,
+        timeout: float | None = None, on_delayed: Callable[[], None] | None = None, strict_reply: bool = False,
+        mini_link_edit: bool = False,
     ) -> bytes:
         command = payload[3]
         for attempt in range(attempts):
@@ -231,11 +336,20 @@ class DspSession:
             window = STARTUP_READ_TIMEOUT if optional else REQUEST_TIMEOUT
             deadline = monotonic() + (window if timeout is None else timeout)
             try:
-                self.link.send(payload, deadline)
+                if mini_link_edit:
+                    self.link.send_mini_link_edit(payload, deadline, firmware=self.firmware)
+                else:
+                    self.link.send(payload, deadline)
             except TimeoutError as exc:
                 # A send timeout can leave part of a TCP frame on the wire.
                 raise DspError("send_timeout", f"0x{command:02X}") from exc
             try:
+                if strict_reply:
+                    self._check_cancelled()
+                    reply = self.link.receive(deadline)
+                    if not is_reply(reply, expected) or (matches is not None and not matches(reply)):
+                        raise DspError("invalid_reply", f"0x{command:02X}")
+                    return reply
                 return self._receive_reply(expected, matches, deadline)
             except TimeoutError as exc:
                 if on_delayed is not None:

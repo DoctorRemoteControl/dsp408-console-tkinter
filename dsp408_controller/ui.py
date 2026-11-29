@@ -15,6 +15,8 @@ from .fir_export_ui import FirExportDialog
 from .fir_generator_ui import FirGeneratorEdit, FirGeneratorEditor
 from .gate_ui import GateEdit, GateEditor
 from .limiter_ui import LimiterEdit, LimiterEditor
+from .link_group_ui import LinkGroupEditor
+from .link_groups import LinkEditPlan, LinkEditRequest, LinkEditStore
 from .links import HidLink, TcpLink, UsbDevice, list_usb_devices
 from .mini_ui import MiniPresetSimulationView, MiniSettingsView
 from .preset_ui import PresetEditor, StoreEdit
@@ -74,6 +76,55 @@ TEXT = {
     "link_group_unknown": ("Unknown", "Unbekannt"),
     "link_group_independent": ("Independent", "Unverknüpft"),
     "link_group_members": ("Owner {owner} · Members {members}", "Hauptkanal {owner} · Mitglieder {members}"),
+    "channel_links": ("Channel links", "Kanalverknüpfungen"),
+    "link_edit_create": ("Preview group", "Gruppenvorschau"),
+    "link_edit_dissolve": ("Preview dissolution", "Auflösung prüfen"),
+    "link_edit_apply": ("Apply link change", "Verknüpfung anwenden"),
+    "link_edit_resume": ("Resume saved link change", "Gespeicherte Änderung fortsetzen"),
+    "link_edit_forget": ("Discard saved plan", "Gespeicherten Plan verwerfen"),
+    "link_edit_forget_question": (
+        "Discard the saved plan? Any rows already written to the DSP remain as they are.",
+        "Gespeicherten Plan verwerfen? Bereits an den DSP gesendete Zeilen bleiben erhalten."),
+    "link_edit_instructions": (
+        "Select two or more independent channels in one bank to preview a group. Select one linked channel to dissolve its group.",
+        "Wähle mindestens zwei unverknüpfte Kanäle einer Bank für eine Gruppenvorschau. Wähle zum Auflösen ein Gruppenmitglied."),
+    "link_edit_copy": ("{owner} leads the group. The DSP will copy its processing settings to {members}.",
+                       "{owner} führt die Gruppe. Der DSP kopiert dessen Verarbeitungseinstellungen auf {members}."),
+    "link_edit_copy_fir": (
+        "{owner} leads the group. The DSP will copy its processing settings and stored FIR coefficients to {members}.",
+        "{owner} führt die Gruppe. Der DSP kopiert dessen Verarbeitungseinstellungen und gespeicherte FIR-Koeffizienten auf {members}."),
+    "link_edit_copy_mini_input": (
+        "{owner} leads the group. The DSP will copy its gain, mute, polarity and gate settings to {members}.",
+        "{owner} führt die Gruppe. Der DSP kopiert Gain, Stummschaltung, Polarität und Gate auf {members}."),
+    "link_edit_copy_mini_output": (
+        "{owner} leads the group. The DSP will copy its gain, mute, polarity, delay, crossover, PEQ and compressor settings to {members}.",
+        "{owner} führt die Gruppe. Der DSP kopiert Gain, Stummschaltung, Polarität, Delay, Frequenzweichen, PEQ und Kompressor auf {members}."),
+    "link_edit_keep": ("{members} will become independent and keep their current processing settings.",
+                       "{members} werden unverknüpft und behalten ihre aktuellen Verarbeitungseinstellungen."),
+    "link_edit_preset": ("Active preset {slot} · {firmware}", "Aktives Preset {slot} · {firmware}"),
+    "link_edit_taps": ("Projected active FIR taps across both banks ({taps} / {limit})",
+                       "Geplante aktive FIR-Taps beider Bänke ({taps} / {limit})"),
+    "link_edit_saved": ("Resume the saved plan to check the DSP and finish the change.",
+                        "Setze den gespeicherten Plan fort, um den DSP zu prüfen und die Änderung abzuschließen."),
+    "link_edit_planning": ("Reading the active preset and configuration …", "Aktives Preset und Konfiguration werden gelesen …"),
+    "link_edit_prepared": ("Review the planned change before applying.", "Prüfe die geplante Änderung vor dem Anwenden."),
+    "link_edit_applying": ("Applying and verifying link groups …", "Kanalverknüpfungen werden angewendet und geprüft …"),
+    "link_edit_applied": ("Channel link change verified.", "Änderung der Kanalverknüpfung bestätigt."),
+    "link_edit_selection": ("Choose independent channels in one bank or one member of an existing group.",
+                            "Wähle unverknüpfte Kanäle einer Bank oder ein Mitglied einer bestehenden Gruppe."),
+    "link_edit_groups_invalid": ("Both banks need valid link groups before you can edit them.",
+                                 "Vor dem Bearbeiten müssen beide Bänke gültige Verknüpfungen haben."),
+    "link_edit_stale": ("The active preset or configuration differs from the saved plan.",
+                        "Das aktive Preset oder die Konfiguration weicht vom gespeicherten Plan ab."),
+    "link_edit_device": ("The saved plan belongs to a different DSP endpoint or firmware.",
+                         "Der gespeicherte Plan gehört zu einem anderen DSP-Endpunkt oder einer anderen Firmware."),
+    "link_edit_budget": ("The proposed groups exceed the limit of 4096 active FIR taps.",
+                         "Die geplanten Gruppen überschreiten die Grenze von 4096 aktiven FIR-Taps."),
+    "link_edit_interrupted": ("Reconnect to the DSP and explicitly resume the saved link change.",
+                              "Verbinde den DSP erneut und setze die gespeicherte Änderung ausdrücklich fort."),
+    "link_edit_storage": ("The locally saved link plan could not be read or updated.",
+                          "Der lokal gespeicherte Verknüpfungsplan konnte nicht gelesen oder aktualisiert werden."),
+    "link_edit_saved_note": ("Saved channel link change", "Gespeicherte Kanalverknüpfung"),
     "output_crossovers": ("Output crossovers", "Ausgangsweichen"),
     "lock_linked": ("Crossover locked for linked channels.", "Frequenzweiche für verknüpfte Kanäle gesperrt."),
     "lock_unknown": ("Crossover locked until independent ownership is confirmed.",
@@ -835,6 +886,7 @@ class ChannelEditor:
 
 Parameter = Literal[
     "gain", "mute", "delay", "polarity", "name", "fir_mode", "crossover", "link_group_read", "peq_read", "peq_write",
+    "link_edit_read", "link_edit_plan", "link_edit_apply", "link_edit_resume",
     "mini_settings_read", "mini_preset_read", "matrix_read", "matrix_write", "preset_read", "preset_recall", "preset_store",
     "gate_read", "gate_write", "compressor_read", "compressor_write", "limiter_read", "limiter_write",
     "fir_generator_read", "fir_generator_write", "fir_export", "test_tone_read", "test_tone_write",
@@ -842,18 +894,22 @@ Parameter = Literal[
 Edit = tuple[
     int, Parameter,
     float | bool | ChannelNameEdit | FirModeEdit | CrossoverEdit | PeqEdit | MatrixEdit | PresetSlot | StoreEdit
-    | GateEdit | CompressorEdit | LimiterEdit | FirGeneratorEdit | TestToneEdit | None,
+    | GateEdit | CompressorEdit | LimiterEdit | FirGeneratorEdit | TestToneEdit | LinkEditRequest | LinkEditPlan | None,
 ]
 
 
-def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQueue[Edit]) -> None:
+def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQueue[Edit],
+                link_store: LinkEditStore) -> None:
     try:
         opener = HidLink.open if target[0] == "USB" else TcpLink.open
         with opener(*target[1:]) as link:
-            session = DspSession(link, stopped)
+            endpoint = getattr(link, "endpoint", None)
+            has_saved_edit = endpoint is not None and link_store.path(endpoint).exists()
+            session = DspSession(link, stopped, pending_link_edit=has_saved_edit)
             meters = session.read_meters()
             events.put(("connected", (session.firmware, session.active_preset, session.channel_name_records, session.fir_modes,
-                                      session.settings, session.crossovers, meters, session.mini_input_flags)))
+                                      session.settings, session.crossovers, meters, session.mini_input_flags,
+                                      session.link_edit_endpoint)))
 
             def show_meter_delay() -> None:
                 events.put(("meters_delayed", None))
@@ -894,6 +950,23 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                 if parameter == "fir_mode":
                     status = session.set_fir_mode(index, value.mode, value.baseline)
                     events.put(("fir_mode_changed", (index, status, session.fir_modes, session.settings, session.crossovers)))
+                    continue
+                if parameter == "link_edit_read":
+                    events.put(("link_edit_groups", session.read_editable_link_groups()))
+                    continue
+                if parameter in ("link_edit_plan", "link_edit_apply", "link_edit_resume"):
+                    try:
+                        if parameter == "link_edit_plan":
+                            events.put(("link_edit_prepared", session.plan_link_edit(value.operation, value.selected)))
+                        else:
+                            groups = session.apply_link_edit(value, resume=parameter == "link_edit_resume")
+                            events.put(("link_edit_applied", (groups, session.active_preset, session.channel_name_records,
+                                                              session.fir_modes, session.settings, session.crossovers)))
+                    except DspError as exc:
+                        if exc.code not in ("link_edit_selection", "link_edit_groups_invalid", "link_edit_budget",
+                                            "link_edit_stale", "link_edit_device", "preset_waiting_for_meter"):
+                            raise
+                        events.put(("link_edit_rejected", (exc.code, exc.detail)))
                     continue
                 if parameter == "link_group_read":
                     events.put(("link_groups_loaded", (index, session.read_link_groups(), value)))
@@ -1130,6 +1203,10 @@ class ControllerWindow:
         self.simulation_button = ttk.Button(footer, command=self.simulation_view.show)
         self.simulation_button.grid(row=0, column=1, sticky="e")
         self.labels.append((self.simulation_button, "mini_simulation"))
+        self.channel_links = LinkGroupEditor(self)
+        self.channel_links_button = ttk.Button(footer, command=self.channel_links.show)
+        self.channel_links_button.grid(row=0, column=0, sticky="e", padx=(0, 8))
+        self.labels.append((self.channel_links_button, "channel_links"))
         self.mini_settings = MiniSettingsView(self)
         self.mini_button = ttk.Button(footer, command=self.mini_settings.show)
         self.mini_button.grid(row=0, column=1, sticky="e")
@@ -1256,6 +1333,7 @@ class ControllerWindow:
         self.language = int(self.language_choice.get() == "Deutsch")
         for widget, key in self.labels:
             widget.configure(text=self.tr(key))
+        self.channel_links.change_language()
         self.mini_settings.change_language()
         self.simulation_view.change_language()
         self.editor.change_language()
@@ -1329,7 +1407,9 @@ class ControllerWindow:
     def update_controls(self):
         busy = self.worker is not None
         note = ""
-        if self.firmware.get() == FIR_LINK_READ_ONLY_FIRMWARE and not self.meters_delayed:
+        if self.channel_links.available() and self.channel_links.saved is not None and not self.meters_delayed:
+            note = self.tr("link_edit_saved_note")
+        elif self.firmware.get() == FIR_LINK_READ_ONLY_FIRMWARE and not self.meters_delayed:
             note = self.tr("read_only")
         elif is_meter_only_firmware(self.firmware.get()) and not self.meters_delayed:
             note = self.tr("meter_compact_controls" if self.compact_scalar_controls() else "meter_only")
@@ -1358,6 +1438,9 @@ class ControllerWindow:
         self._show_cell(self.simulation_button, not busy)
         if busy:
             self.simulation_view.hide()
+        self._show_cell(self.channel_links_button, self.channel_links.available())
+        self.channel_links_button.configure(state="normal" if self.channel_links.ready() else "disabled")
+        self.channel_links.update_controls()
         self._show_cell(self.mini_button, self.mini_settings.available())
         self.mini_button.configure(state="normal" if self.mini_settings.can_read() else "disabled")
         if not self.mini_settings.available():
@@ -1552,8 +1635,12 @@ class ControllerWindow:
             self.set_status("matrix_reading")
         elif edit[1] == "test_tone_read":
             self.set_status("test_tone_reading")
-        elif edit[1] == "link_group_read":
+        elif edit[1] in ("link_group_read", "link_edit_read"):
             self.set_status("link_group_reading")
+        elif edit[1] == "link_edit_plan":
+            self.set_status("link_edit_planning")
+        elif edit[1] in ("link_edit_apply", "link_edit_resume"):
+            self.set_status("link_edit_applying")
         elif edit[1] == "test_tone_write":
             self.set_status("test_tone_applying")
         elif edit[1] == "gate_read":
@@ -1576,7 +1663,7 @@ class ControllerWindow:
             if self.status_code[0] in (
                 "peq_reading", "matrix_reading", "preset_reading", "gate_reading", "compressor_reading", "limiter_reading",
                 "fir_generator_reading", "fir_export_reading", "fir_export_choose_file", "test_tone_reading",
-                "link_group_reading", "mini_settings_reading",
+                "link_group_reading", "mini_settings_reading", "link_edit_planning",
             ):
                 self.change_pending = False
             self.stopped.set()
@@ -1601,7 +1688,7 @@ class ControllerWindow:
         self.stopped.clear()
         self.set_status("connecting")
         self.commands = SimpleQueue()
-        self.worker = Thread(target=run_session, args=(target, self.stopped, self.events, self.commands), daemon=True)
+        self.worker = Thread(target=run_session, args=(target, self.stopped, self.events, self.commands, self.channel_links.store), daemon=True)
         self.worker.start()
         self.update_controls()
 
@@ -1618,6 +1705,8 @@ class ControllerWindow:
                     self.mini_input_flags = None
                     self.meters_delayed = False
                     edit_interrupted = self.change_pending and self.stopped.is_set()
+                    link_edit_interrupted = edit_interrupted and self.channel_links.saved is not None
+                    self.channel_links.disconnected()
                     self.change_pending = False
                     self.set_channel_labels()
                     for row in self.rows:
@@ -1627,13 +1716,15 @@ class ControllerWindow:
                         self.root.destroy()
                         return
                     if self.stopped.is_set():
-                        self.set_status("edit_interrupted" if edit_interrupted else "disconnected")
+                        status = "edit_interrupted" if edit_interrupted else "disconnected"
+                        self.set_status("link_edit_interrupted" if link_edit_interrupted else status)
                     self.update_controls()
                 elif not self.stopped.is_set():
                     if kind == "connected":
                         (firmware, self.active_preset, records, self.fir_modes,
-                         self.settings, self.crossovers, self.meters, self.mini_input_flags) = data
+                         self.settings, self.crossovers, self.meters, self.mini_input_flags, endpoint) = data
                         self.firmware.set(firmware)
+                        self.channel_links.connected(endpoint)
                         self.render_active_preset()
                         self.set_channel_labels(records)
                         self.set_status("connected")
@@ -1685,6 +1776,30 @@ class ControllerWindow:
                         changed = index == self.editor.index
                         self.editor.render(changed=parameter if changed else None,
                                            selected_pass=selected_pass if changed else None, status=status)
+                        self.update_controls()
+                    elif kind in ("link_edit_groups", "link_edit_prepared", "link_edit_rejected", "link_edit_applied"):
+                        self.change_pending = False
+                        if kind == "link_edit_groups":
+                            self.channel_links.render_groups(data)
+                            self.set_status("link_group_loaded")
+                        elif kind == "link_edit_prepared":
+                            if (self.channel_links.window.state() != "withdrawn"
+                                    and set(self.channel_links.selected()) == set(data.edit.request.selected)):
+                                self.channel_links.preview = data
+                                self.set_status("link_edit_prepared")
+                            else:
+                                self.set_status("link_group_loaded")
+                        elif kind == "link_edit_rejected":
+                            self.set_status(*data)
+                        else:
+                            groups, *configuration = data
+                            if self.firmware.get() in MINI_FIRMWARE:
+                                self.mini_settings.hide()
+                            else:
+                                self.apply_recalled_configuration(*configuration)
+                            self.channel_links.render_groups(groups)
+                            if self.channel_links.remove_saved():
+                                self.set_status("link_edit_applied")
                         self.update_controls()
                     elif kind == "link_groups_loaded":
                         generation, groups, automatic = data

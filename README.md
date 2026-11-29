@@ -13,8 +13,8 @@ profiles offer LAN delay, polarity, crossover and parametric EQ editing. The
 interface is available in English and German.
 
 DSP408 V0104P supports live levels, CLIP, the panel LIMIT indicator and
-read-only settings over LAN and USB. Open **Channel settings** to see the
-stored high-pass and low-pass filters on InA–InD and Out1–Out8. Open
+settings reads over LAN and USB. It also supports channel link edits over LAN.
+Open **Channel settings** to see the stored high-pass and low-pass filters on InA–InD and Out1–Out8. Open
 **Input gates** for all four inputs and **Output compressors** or
 **Limiters** for all eight outputs. The compressor shows threshold, ratio,
 attack, release and knee. The limiter displays threshold, attack, release
@@ -28,12 +28,12 @@ LAN or USB. The dialog reads the settings when opened and offers a refresh.
 
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
-| DSP408 V0104 | Live meters, settings reads and supported edits, including checked test tone edits | Live meters and settings reads, including read-only test tone |
+| DSP408 V0104 | Live meters, settings reads and supported edits, including checked channel link and test tone edits | Live meters and settings reads, including read-only test tone |
 | FIR408 V0113P | Live meters, channel link groups, settings reads and supported edits | Live meters, channel link groups and settings reads |
-| FIR408 V0115P | Live meters and read-only channel link groups | Live meters and read-only channel link groups |
-| DSP204 and DSP206 V0104 / V0104P | Live meters, channel link groups and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters, crossover reads and channel link groups |
-| DSP408 V0104P | Live meters and read-only crossover, channel link groups, input gate, output compressor, limiter and test tone | Live meters and read-only crossover, channel link groups, input gate, output compressor, limiter and test tone |
-| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters and read-only settings, including the preset directory |
+| FIR408 V0115P | Live meters and checked channel link edits | Live meters and read-only channel link groups |
+| DSP204 and DSP206 V0104 / V0104P | Live meters and checked channel link, gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters, crossover reads and channel link groups |
+| DSP408 V0104P | Live meters, checked channel link edits and crossover, input gate, output compressor, limiter and test tone reads | Live meters and read-only crossover, channel link groups, input gate, output compressor, limiter and test tone |
+| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, checked channel link edits and settings reads, including the preset directory |
 
 DSP204 displays InA, InB and Out1–4. DSP206 displays InA, InB and Out1–6.
 Connecting and reading or editing the output dynamics records refreshes
@@ -71,7 +71,7 @@ frequency. The app checks both stored values after the DSP acknowledges
 the change. Reconnect if confirmation fails.
 
 The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
-open the read-only meter view over USB. The view displays four inputs and
+open the meter view over USB. The view displays four inputs and
 four outputs, a shared input signal and CLIP status, and the editor's
 compressor/limiter indicator for each output. The two shared input statuses
 are read independently. The output indicators use the ratio bytes captured
@@ -103,8 +103,8 @@ readback. Each model keeps its own simulated presets until the app closes.
 The embedded working image and three preset images come from offline runs of
 the original Mini V010 build `20230511A` and Mini Pro V010 build `20230106A`.
 Both produced the same bytes for these fixtures. Recall restores the first 420
-bytes and resets the test source, sine selector and output EQ bypass. Physical
-Mini USB connections provide read-only access.
+bytes and resets the test source, sine selector and output EQ bypass. Mini
+preset recall and store are available in the offline simulation.
 [Preset images](dsp408_controller/mini-preset-images.json) · [Desktop UI verification](tests/gui_smoke.py)
 
 ## Start on Linux
@@ -162,6 +162,23 @@ FIR408 V0113P outputs show why crossover editing is locked when links are
 present or unconfirmed. **Read links** refreshes both banks. If
 another controller links the channel after opening, the pre-write check
 prevents the change and refreshes the displayed group.
+
+Open **Channel links** to edit both banks on DSP204, DSP206 and DSP408
+V0104/V0104P or FIR408 V0115P over LAN, and on 4x4 Mini and Mini Pro V010
+over USB. Select two or more independent channels in one bank and choose
+**Preview group**. The lowest physical channel leads the group. The DSP
+copies its processing settings to the other members, including stored FIR
+coefficients on FIR408. To dissolve a group, select any member and choose
+**Preview dissolution**. All members become independent and retain their
+current processing settings. FIR408 previews show the projected active tap
+count across both banks and enforce the 4096-tap limit.
+
+Choose **Apply link change** after reviewing the preview. If the connection
+is lost, reconnect to the same LAN endpoint or Mini USB port and choose
+**Resume saved link change**. The plan persists across application restarts.
+The app checks the preset slot, both banks and the configuration before
+applying or resuming. In an interrupted bank the groups may read **Unknown**
+until verification completes. **Discard saved plan** clears the local plan.
 
 The **Output crossovers** table shows both confirmed filter modes and cutoffs
 for every physical output. Select a row to open that channel. Switching
@@ -271,8 +288,9 @@ the displayed settings and uses the device's physical channel IDs.
 
     python3 -m unittest discover -v
     xvfb-run -a python3 -m tests.gui_smoke
+    xvfb-run -a python3 -m tests.gui_smoke_links
 
-GitHub Actions runs both commands on Ubuntu.
+GitHub Actions runs the unit suite and general GUI smoke test on Ubuntu.
 [Verification workflow](.github/workflows/verify.yml)
 
 The suite uses simulated devices to exercise settings, edits, late meter
@@ -280,7 +298,11 @@ recovery and USB reports. The GUI smoke test covers gain, mute, timing,
 crossovers, test tone, FIR coefficient export and read-only DSP408 V0104P
 crossovers and dynamics. It also covers DSP408 V0104 test tone edits over LAN
 and read-only test tone on DSP408 V0104 over simulated USB and DSP408 V0104P
-over LAN and simulated USB.
+over LAN and simulated USB. The channel links smoke test covers preview,
+confirmation, recovery across application restart, dissolution over loopback,
+and link creation through the Mini and Mini Pro USB selector.
+Channel link edits passed offline replays of the original firmware commands
+for both banks on every profile listed above that supports edits.
 DSP408 V0104P settings reads also passed offline replay of replies
 generated by the original ARM firmware. DSP408 V0104 LAN test tone edits and
 USB test tone reads passed offline checks with original ARM firmware replies.

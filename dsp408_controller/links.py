@@ -14,7 +14,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Protocol
 
-from .protocol import START, DspError, FrameDecoder, decode_frame, encode_frame
+from .protocol import MINI_CHANNEL_COUNT, MINI_FIRMWARE, START, DspError, FrameDecoder, decode_frame, encode_frame
 
 USB_NODE = re.compile(r"hidraw[0-9]+")
 USB_ID = "HID_ID=0003:00000168:00000821"
@@ -62,6 +62,13 @@ class TcpLink:
             sock.close()
             raise
         return cls(sock)
+
+    @property
+    def endpoint(self) -> tuple[str, int]:
+        host, port, *ipv6 = self.socket.getpeername()
+        if ipv6 and ipv6[1]:
+            host += f"%{ipv6[1]}"
+        return host, port
 
     def send(self, data: bytes, deadline: float) -> None:
         self.socket.settimeout(remaining(deadline))
@@ -173,8 +180,9 @@ def wait_hid(fd: int, sending: bool, deadline: float) -> None:
 class HidLink:
     usb = True
 
-    def __init__(self, fd: int):
+    def __init__(self, fd: int, endpoint: tuple[str, int] | None = None):
         self.fd = fd
+        self.endpoint = endpoint
 
     @classmethod
     def open(cls, path: str) -> "HidLink":
@@ -189,13 +197,30 @@ class HidLink:
         except BaseException:
             os.close(fd)
             raise
-        return cls(fd)
+        usb_device = Path("/sys/class/hidraw") / Path(path).name / "device"
+        try:
+            # The interface path is stable even if Linux assigns a different hidraw node on replug.
+            endpoint = (str(usb_device.resolve(strict=True).parent), 0)
+        except OSError:
+            endpoint = None
+        return cls(fd, endpoint)
 
     def send(self, data: bytes, deadline: float) -> None:
         simple = len(data) == 4 and data[:3] == b"\x00\x01\x01" and data[3] in (0x10, 0x13, 0x2C, 0x40)
         block = len(data) == 5 and data[:4] == b"\x00\x01\x02\x27" and data[4] < 32
         if not (simple or block):
             raise DspError("unsupported_usb_request")
+        self._send_report(data, deadline)
+
+    def send_mini_link_edit(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        read_or_finish = data in (b"\x00\x01\x01\x14", b"\x00\x01\x01\x12")
+        row = (len(data) == 6 and data[:4] == b"\x00\x01\x03\x3b"
+               and data[4] < MINI_CHANNEL_COUNT and data[5] <= 0x0F)
+        if firmware not in MINI_FIRMWARE or not (read_or_finish or row):
+            raise DspError("unsupported_usb_request")
+        self._send_report(data, deadline)
+
+    def _send_report(self, data: bytes, deadline: float) -> None:
         report = b"\x00" + encode_frame(data).ljust(REPORT_SIZE, b"\x00")
         while True:
             wait_hid(self.fd, True, deadline)
