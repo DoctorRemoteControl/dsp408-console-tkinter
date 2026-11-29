@@ -1,14 +1,14 @@
-# DSP408 Console · Tkinter
+# DSP408 Console · Python
 
-The Python/Tkinter edition of DSP408 Console runs on Linux and provides live
-meters, settings reads and firmware-specific edits for t.racks DSP processors.
-It connects directly over LAN or Linux USB HID. The interface is available in
-English and German. [Electron edition for Windows x64](https://github.com/DoctorRemoteControl/dsp408-console-electron)
+The Python edition opens the shared DSP console in your standard browser. Python
+connects directly to the processor over Ethernet or Linux USB HID and serves
+the English and German screens on a private loopback port. The installed wheel
+includes the console and works offline. [Electron edition for Windows x64](https://github.com/DoctorRemoteControl/dsp408-console-electron)
 
 ## Start on Linux
 
-Use Python 3.11 or later with Tkinter. On Debian or Ubuntu, install
-`python3-tk`. Clone the repository or use **Code → Download ZIP** and run
+Use Python 3.11 or later and a modern browser. Clone the repository or use
+**Code → Download ZIP** and run
 from the extracted source directory. [GitHub source](https://github.com/DoctorRemoteControl/dsp408-console-tkinter)
 
 ```sh
@@ -26,6 +26,11 @@ python3 -m venv .venv
 .venv/bin/dsp408-controller
 ```
 
+The launcher prints the local URL. Open it manually if the browser does not
+appear. Tabs at that URL share one device connection. **Disconnect** releases
+it immediately. Closing the final tab releases it after a three-second reload
+grace period. **Quit application** also stops the local service.
+
 ## Connect to a DSP
 
 - **LAN**. Enter the DSP's IP address and select **Connect**. The default
@@ -41,19 +46,24 @@ python3 -m venv .venv
   sudo setfacl -m "u:$(id -un):rw" /dev/hidrawN
   ```
 
-Use one active controller session per DSP. You can try preset recall and
-store without connecting a device. [Mini preset simulation](#mini-preset-simulation)
+Use one active controller session per DSP.
+
+For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux. The meter
+view shows four inputs and four outputs. Open **Diagnostics** for **Mini
+settings**, **Presets** and **Channel links**. To try preset recall and store
+offline, disconnect and select **Simulator** under **Device connection**.
+[Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
 ## Firmware support
 
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
 | DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and read-only settings, including crossovers, channel links and test tone |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters and read-only settings, including output crossovers and channel links |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, settings and link readback, and verified edits for gain, mute, polarity, delay, output crossovers and PEQ on independent channels |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone |
-| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, channel link edits and read-only settings and preset directory |
+| `4x4MINI V010` and `4x4MINIPRO V010` | USB HID connection required | Live meters, read-only settings and preset directory, and checked channel link edits |
 
 ### DSP408 V0104P
 
@@ -111,27 +121,23 @@ open the meter view over USB. The view displays four inputs and
 four outputs, a shared input signal and CLIP status, and the editor's
 compressor/limiter indicator for each output. The two shared input statuses
 are read independently. The output indicators use the ratio bytes captured
-at connection time. Reconnecting or reading **Mini USB settings** refreshes
+at connection time. Reconnecting or reading **Mini settings** refreshes
 the stored ratios.
 
-**Mini USB settings** reads all ten configuration blocks when opened. Its
-tabs show the eight channel names, gains, mute and polarity, output delays,
-channel link groups, the four-by-four routing matrix, both crossovers on
-every output, seven output PEQ bands with separate band and output bypass,
-four input gates, four output compressors and the stored test tone. The
-matrix displays a connection state for each input and output. Filter and
-dynamics fields outside the editor range show their raw codes. Select
-**Presets** for a read-only view of the active slot and live configuration
-name, the factory slot F00 and all 30 user directory entries. Each directory
-name appears beside its occupancy, including names returned by empty slots.
-**Refresh** rereads the directory on the Presets tab and the configuration
-on all other tabs.
+In **Diagnostics → Mini settings**, select a topic and choose **Read settings**.
+Python reads the ten configuration blocks for channel names, gains, mute and
+polarity, output delays, channel groups, the four-by-four routing matrix,
+both output crossovers, seven PEQ bands per output with band and global
+bypass, input gates and output compressors. **Test tone** reads the source
+and stored sine frequency. **Presets → Read preset list** reads the active
+slot, live name and all 30 user slots with their reported names and occupancy.
 
 ## Mini preset simulation
 
 Mini preset recall and store are available only in the offline simulator.
-While disconnected, open **Mini preset simulation** and choose a firmware
-identity. The active slot and live name appear above the directory. F00
+While disconnected, choose **Simulator** under **Device connection**, select a firmware
+identity and connect. In **Diagnostics → Presets**, select **Read preset list**.
+The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
 Select an occupied slot to load it, or select any user slot to save. For an occupied destination,
 confirm the displayed slot and previous name. The original editors use the Windows
@@ -144,9 +150,16 @@ The embedded working image and three preset images come from offline runs of
 the original Mini V010 build `20230511A` and Mini Pro V010 build `20230106A`.
 Both produced the same bytes for these fixtures. Recall restores the first 420
 bytes and resets the test source, sine selector and output EQ bypass.
-[Preset images](dsp408_controller/mini-preset-images.json) · [Desktop UI verification](tests/gui_smoke.py)
+[Preset images](dsp408_controller/mini-preset-images.json) · [Installed console browser test](tests/browser_smoke.cjs)
 
 ## Device controls
+
+**Overview** shows levels, gain and mute. Select a channel to open **Channel**
+for its name, polarity, delay, PEQ and firmware-specific processing. **Routing**
+and **Crossovers** show the channel matrix and output filters. **Diagnostics**
+contains the supported preset, channel-link, test-tone and export operations.
+The available controls follow the firmware and transport.
+
 
 ### DSP408 V0104 and FIR408 V0113P settings
 
@@ -222,7 +235,8 @@ Any rows already written remain on the DSP.
 ### Equalizer, routing and dynamics
 
 Open **Parametric EQ** to load the selected channel's eight input or nine
-output bands. Over USB the values are read-only. Over LAN, select a band
+output bands. FIR408 V0113P supports checked USB edits on independent channels. Other USB
+profiles show the supported EQ reads. Over LAN, select a band
 to set its frequency, Q, gain, filter type and bypass. The app rereads the
 band before saving so an external change can be reviewed. It then checks the
 complete band record and its bypass bit after the DSP acknowledges the write.
@@ -305,9 +319,9 @@ checks the stored record before writing and verifies all eight bytes
 after the DSP acknowledgment. The generator and the FIR/IIR selector are
 independent. USB and external filters are read-only.
 
-**Export FIR coefficients** reads the first 512 reported values for InA,
-InB or Out8 on FIR408 V0113P over LAN. The save dialog opens after all
-40 replies pass validation. The UTF-8 file contains one decimal per line,
+**Diagnostics → FIR coefficients** reads the first 512 reported values for
+InA, InB or Out8 on FIR408 V0113P over LAN. After all 40 replies pass
+validation, choose **Download FIR file** or **Download JSON**. The UTF-8 file contains one decimal per line,
 with enough precision to recover each original Float32 value. Longer
 filters are represented by their first 512 coefficients.
 
@@ -319,28 +333,51 @@ channel on DSP204, DSP206 and DSP408 V0104/V0104P, and on FIR408 V0113P
 outputs. USB reads the configuration blocks needed for the displayed
 settings and uses the device's physical channel IDs.
 
+On FIR408 V0113P, set gain and mute in the meter view, polarity, delay
+and output crossovers in **Channel settings**, and filter parameters in
+**Parametric EQ**. USB edits require an independent channel with valid
+link settings. The app waits for the DSP acknowledgement and reads the
+affected settings back. Use LAN for presets, routing and dynamics edits.
+
+## Updating the shared screens
+
+The wheel bundles a pinned copy of the shared screens in `dsp408_controller/web`.
+Edit screens, messages, styles and icons in the shared UI repository. The
+Python-specific bridge lives in `dsp408_controller/web/console-adapter.js`.
+[Shared UI source](https://github.com/DoctorRemoteControl/dsp408-console-ui)
+
+With the two checkouts side by side, run the exporter from the Python checkout
+and replace `COMMIT` with the shared UI revision.
+
+```sh
+python3 ../dsp408-console-ui/tools/export_console.py dsp408_controller/web --ref COMMIT
+python3 ../dsp408-console-ui/tools/export_console.py dsp408_controller/web --ref COMMIT --check
+```
+
 ## Verify
 
-Run these checks from the project directory. The GUI tests use Xvfb and
-`xauth` to supply a display on Linux.
+Run the unit tests from the project directory. They verify the SHA-256 of every
+bundled shared file and exercise the Python host, device sessions, settings
+edits, late meter recovery and USB reports with simulated devices.
 
 ```sh
 python3 -m unittest discover -v
-xvfb-run -a python3 -m tests.gui_smoke
-xvfb-run -a python3 -m tests.gui_smoke_links
 ```
 
-GitHub Actions runs the unit suite and general GUI smoke test on Ubuntu.
+The browser smoke test launches the installed console from outside the checkout.
+It exercises a FIR408 loopback, link edits on a DSP204, Mini preset recall
+and store, and the connection lifecycle across browser tabs. With the virtual
+environment from the Linux setup above, Node.js and Chromium installed, run
+the following commands. Set `CHROMIUM_PATH` to your Chromium executable.
+
+```sh
+npm install --prefix .venv --ignore-scripts --no-save playwright-core@1.64.1
+NODE_PATH="$PWD/.venv/node_modules" DSP_LAUNCHER="$PWD/.venv/bin/dsp408-controller" CHROMIUM_PATH=/usr/bin/chromium node --test tests/browser_smoke.cjs
+```
+
+GitHub Actions runs the unit suite and the installed console browser test on Ubuntu.
 [Verification workflow](.github/workflows/verify.yml)
 
-The suite uses simulated devices to exercise settings, edits, late meter
-recovery and USB reports. The GUI smoke test covers gain, mute, timing,
-crossovers, test tone, FIR coefficient export and read-only DSP408 V0104P
-crossovers and dynamics. It also covers DSP408 V0104 test tone edits over LAN
-and read-only test tone on DSP408 V0104 over simulated USB and DSP408 V0104P
-over LAN and simulated USB. The channel links smoke test covers preview,
-confirmation, recovery across application restart, dissolution over loopback,
-and link creation through the Mini and Mini Pro USB selector.
 Channel link edits passed offline replays of the original firmware commands
 for both banks on every profile listed above that supports edits.
 DSP408 V0104P settings reads also passed offline replay of replies
@@ -352,7 +389,9 @@ Mini and Mini Pro settings were compared with 32 archived configuration dumps
 from the emulated original firmware. Directory and live names were checked
 against four preset fixtures covering all 31 active slot numbers on both models.
 Physical LAN reads were tested on a DSP408 V0104.
-Physical write and USB session tests are pending.
+On FIR408 V0113P, a reversible Linux USB bench test on Out8 verified gain,
+mute, polarity, delay, both crossover modes and a PEQ filter type change.
+All 32 configuration blocks matched the starting snapshot after restoration.
 
 The firmware layouts, meter calculations and Linux USB checks follow the
 OpenWrt controller. [DSP408 on OpenWrt](https://github.com/DoctorRemoteControl/DSP408-on-OpenWrt)

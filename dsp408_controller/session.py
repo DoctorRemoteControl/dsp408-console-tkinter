@@ -1,4 +1,4 @@
-"""DSP startup, metering and verified LAN control."""
+"""DSP startup, metering and verified device control."""
 
 from collections.abc import Callable
 from dataclasses import replace
@@ -123,6 +123,10 @@ class DspSession:
     @property
     def compact_scalars(self) -> bool:
         return not self.link.usb and supports_compact_scalars(self.firmware)
+
+    @property
+    def fir_usb_channel_edits(self) -> bool:
+        return self.firmware == FIR_FIRMWARE and isinstance(self.link, HidLink)
 
     @property
     def compact_dynamics(self) -> bool:
@@ -293,7 +297,7 @@ class DspSession:
         optional: bool = False, retry: bool = True,
         timeout: float | None = None,
         on_delayed: Callable[[], None] | None = None, compact_edit: bool = False,
-        link_edit: bool = False, strict_reply: bool = False,
+        link_edit: bool = False, strict_reply: bool = False, fir_usb_edit: bool = False,
     ) -> bytes:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
@@ -322,13 +326,14 @@ class DspSession:
         payload = bytes((0, 1, len(args) + 1, command, *args))
         return self._exchange(payload, expected, matches=matches, optional=optional, attempts=attempts,
                               timeout=timeout, on_delayed=on_delayed, strict_reply=strict_reply,
-                              mini_link_edit=checked_link_edit and isinstance(self.link, HidLink))
+                              mini_link_edit=checked_link_edit and isinstance(self.link, HidLink),
+                              fir_usb_edit=fir_usb_edit)
 
     def _exchange(
         self, payload: bytes, expected: int, *, matches: Callable[[bytes], bool] | None = None,
         optional: bool = False, attempts: int = 1,
         timeout: float | None = None, on_delayed: Callable[[], None] | None = None, strict_reply: bool = False,
-        mini_link_edit: bool = False,
+        mini_link_edit: bool = False, fir_usb_edit: bool = False,
     ) -> bytes:
         command = payload[3]
         for attempt in range(attempts):
@@ -336,7 +341,12 @@ class DspSession:
             window = STARTUP_READ_TIMEOUT if optional else REQUEST_TIMEOUT
             deadline = monotonic() + (window if timeout is None else timeout)
             try:
-                if mini_link_edit:
+                if fir_usb_edit and isinstance(self.link, HidLink):
+                    self.link.send_fir_channel_edit(payload, deadline, firmware=self.firmware)
+                elif (isinstance(self.link, HidLink) and self.firmware in MINI_FIRMWARE
+                      and command in (0x14, 0x22, 0x29)):
+                    self.link.send_mini_preset_read(payload, deadline, firmware=self.firmware)
+                elif mini_link_edit:
                     self.link.send_mini_link_edit(payload, deadline, firmware=self.firmware)
                 else:
                     self.link.send(payload, deadline)
@@ -461,11 +471,13 @@ class DspSession:
 
     def _check_channel(
         self, index: int, *, editing: bool = False, compact_edit: bool = False, allow_read_only: bool = False,
+        fir_usb_edit: bool = False,
     ) -> None:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
         restricted_read = allow_read_only and not editing
-        if (self.meter_only and not (compact_edit or restricted_read)) or (editing and self.link.usb):
+        usb_read_only = self.link.usb and not (fir_usb_edit and self.fir_usb_channel_edits)
+        if (self.meter_only and not (compact_edit or restricted_read)) or (editing and usb_read_only):
             raise DspError("read_only")
         if editing and self._needs_meter_after_preset:
             raise DspError("preset_waiting_for_meter")
@@ -473,7 +485,7 @@ class DspSession:
             raise DspError("invalid_channel")
 
     def set_gain(self, index: int, value: float) -> bool:
-        self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
+        self._check_channel(index, editing=True, compact_edit=self.compact_scalars, fir_usb_edit=True)
         raw = gain_word(value)
         if self.compact_scalars:
             return self._apply_compact_scalar(index, 0x34, raw)
@@ -481,7 +493,7 @@ class DspSession:
         return self._apply(index, 0x34, tuple(raw.to_bytes(2, "little")), block, "gain_db", gain_from_word(raw))
 
     def set_mute(self, index: int, muted: bool) -> bool:
-        self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
+        self._check_channel(index, editing=True, compact_edit=self.compact_scalars, fir_usb_edit=True)
         if type(muted) is not bool:
             raise DspError("invalid_mute")
         if self.compact_scalars:
@@ -489,7 +501,7 @@ class DspSession:
         return self._apply(index, 0x35, (int(muted),), MUTE_BLOCK, "muted", muted)
 
     def set_delay(self, index: int, ms: float) -> bool:
-        self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
+        self._check_channel(index, editing=True, compact_edit=self.compact_scalars, fir_usb_edit=True)
         raw = delay_word(ms)
         if self.compact_scalars:
             return self._apply_compact_scalar(index, 0x38, raw)
@@ -522,7 +534,7 @@ class DspSession:
         return status
 
     def set_polarity(self, index: int, inverted: bool) -> bool:
-        self._check_channel(index, editing=True)
+        self._check_channel(index, editing=True, fir_usb_edit=True)
         if type(inverted) is not bool:
             raise DspError("invalid_polarity")
         return self._write_timing(index, 0x36, "polarity_inverted", POLARITY_OFFSET, int(inverted), 1)
@@ -563,7 +575,7 @@ class DspSession:
 
     def set_crossover(self, index: int, selected_pass: int, hz: float, mode: int, baseline: CrossoverPair) -> bool:
         compact = supports_compact_crossover(self.firmware)
-        self._check_channel(index, editing=True, compact_edit=compact)
+        self._check_channel(index, editing=True, compact_edit=compact, fir_usb_edit=True)
         location = crossover_location(self.firmware, index)
         if location is None:
             raise DspError("invalid_channel")
@@ -604,7 +616,7 @@ class DspSession:
         self._write_and_refresh(index, command, args, blocks, selector=selector if compact else None)
         verified = decode_crossover(location, self._blocks) == expected
         links_changed = links != tuple(read_word(address, self._blocks) for address in link_addresses)
-        if links_changed or ((compact or self.firmware == CLASSIC_FIRMWARE) and not verified):
+        if links_changed or ((compact or self.fir_usb_channel_edits or self.firmware == CLASSIC_FIRMWARE) and not verified):
             self._needs_reconnect = True
             raise DspError("crossover_unverified", CHANNELS[index])
         return verified
@@ -1121,7 +1133,7 @@ class DspSession:
         self, index: int, band: int, values: PeqValues, baseline: PeqBand,
     ) -> tuple[Literal["verified", "stale", "mismatch"], PeqBand | None]:
         compact = supports_compact_peq(self.firmware) and not self.link.usb
-        self._check_channel(index, editing=True, compact_edit=compact)
+        self._check_channel(index, editing=True, compact_edit=compact, fir_usb_edit=True)
         if compact and index not in meter_channel_indices(self.firmware):
             raise DspError("invalid_channel")
         if type(band) is not int or not 0 <= band < peq_band_count(index):
@@ -1266,10 +1278,28 @@ class DspSession:
         self, index: int, command: int, args: tuple[int, ...], blocks: range | tuple[int, ...],
         *, selector: int | None = None,
     ) -> None:
+        link_addresses = ()
+        if self.fir_usb_channel_edits and command not in (0x31, 0x32):
+            # The crossover setter already validates its link bank alongside the filter pair.
+            link_addresses = channel_link_addresses(self.firmware, index)
+            link_blocks = tuple(dict.fromkeys(address // BLOCK_SIZE for address in link_addresses))
+            try:
+                snapshot = self._read_blocks(link_blocks)
+            except InterruptedError:
+                raise
+            except (DspError, OSError) as exc:
+                self._needs_reconnect = True
+                raise DspError("reconnect_required", CHANNELS[index]) from exc
+            links = tuple(read_word(address, snapshot) for address in link_addresses)
+            if not is_independent_link_target(links, index):
+                raise DspError("peq_linked" if command == 0x33 else "scalar_linked", CHANNELS[index])
+            blocks = tuple(dict.fromkeys((*blocks, *link_blocks)))
+
         self._prepare_write()
         try:
             self._query(command, (index if selector is None else selector, *args), reply_command=0x01,
-                        matches=lambda data: len(data) == 4, compact_edit=selector is not None)
+                        matches=lambda data: len(data) == 4, compact_edit=selector is not None,
+                        fir_usb_edit=self.fir_usb_channel_edits)
         except InterruptedError:
             raise
         except (DspError, OSError) as exc:
@@ -1282,3 +1312,6 @@ class DspSession:
         except (DspError, OSError) as exc:
             self._needs_reconnect = True
             raise DspError("readback_failed", CHANNELS[index]) from exc
+        if link_addresses and tuple(read_word(address, self._blocks) for address in link_addresses) != links:
+            self._needs_reconnect = True
+            raise DspError("peq_unverified" if command == 0x33 else "scalar_unverified", CHANNELS[index])

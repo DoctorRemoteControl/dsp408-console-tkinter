@@ -14,12 +14,18 @@ from pathlib import Path
 from time import monotonic
 from typing import Protocol
 
-from .protocol import MINI_CHANNEL_COUNT, MINI_FIRMWARE, START, DspError, FrameDecoder, decode_frame, encode_frame
+from .equalizer import FILTER_TYPES, MAX_Q_SELECTOR, peq_band_count
+from .protocol import (
+    CHANNELS, CROSSOVER_MODES, CROSSOVER_Q_MAX, DELAY_RAW_MAX, FIR_FIRMWARE, FIRST_OUTPUT,
+    MINI_CHANNEL_COUNT, MINI_FIRMWARE, START,
+    DspError, FrameDecoder, decode_frame, encode_frame,
+)
 
 USB_NODE = re.compile(r"hidraw[0-9]+")
 USB_ID = "HID_ID=0003:00000168:00000821"
 USB_DESCRIPTOR = bytes.fromhex("05010900a101150025ff19012908954075088102190129089102c0")
 REPORT_SIZE = 64
+FIR_USB_EDIT_SIZES = {0x31: 9, 0x32: 9, 0x33: 13, 0x34: 7, 0x35: 6, 0x36: 6, 0x38: 7}
 
 
 class Link(Protocol):
@@ -209,6 +215,35 @@ class HidLink:
         simple = len(data) == 4 and data[:3] == b"\x00\x01\x01" and data[3] in (0x10, 0x13, 0x2C, 0x40)
         block = len(data) == 5 and data[:4] == b"\x00\x01\x02\x27" and data[4] < 32
         if not (simple or block):
+            raise DspError("unsupported_usb_request")
+        self._send_report(data, deadline)
+
+    def send_fir_channel_edit(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        if firmware != FIR_FIRMWARE or len(data) < 6 or data[:2] != b"\x00\x01" or data[2] != len(data) - 3:
+            raise DspError("unsupported_usb_request")
+        command, channel = data[3:5]
+        if len(data) != FIR_USB_EDIT_SIZES.get(command) or channel >= len(CHANNELS):
+            raise DspError("unsupported_usb_request")
+        if command in (0x31, 0x32):
+            frequency, mode, q = struct.unpack_from("<HBB", data, 5)
+            valid = channel >= FIRST_OUTPUT and frequency <= 300 and mode < len(CROSSOVER_MODES) and q <= CROSSOVER_Q_MAX
+        elif command == 0x33:
+            band, gain, frequency, q, filter_type, bypass = struct.unpack_from("<BHHBBB", data, 5)
+            valid = (band < peq_band_count(channel) and gain <= 240 and frequency <= 300
+                     and q <= MAX_Q_SELECTOR and filter_type < len(FILTER_TYPES) and bypass <= 1)
+        elif command in (0x34, 0x38):
+            maximum = 400 if command == 0x34 else DELAY_RAW_MAX
+            valid = int.from_bytes(data[5:], "little") <= maximum
+        else:
+            valid = data[5] <= 1
+        if not valid:
+            raise DspError("unsupported_usb_request")
+        self._send_report(data, deadline)
+
+    def send_mini_preset_read(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        directory = data in (bytes.fromhex("00010114"), bytes.fromhex("00010122"))
+        slot_name = len(data) == 5 and data[:4] == bytes.fromhex("00010229") and data[4] < 30
+        if firmware not in MINI_FIRMWARE or not (directory or slot_name):
             raise DspError("unsupported_usb_request")
         self._send_report(data, deadline)
 

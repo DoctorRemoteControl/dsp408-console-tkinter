@@ -17,11 +17,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Linux test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-tk xvfb xauth
       - name: Run unit tests
-        run: /usr/bin/python3 -m unittest discover -v
-      - name: Run Tkinter smoke test
-        run: xvfb-run -a /usr/bin/python3 -m tests.gui_smoke
+        run: python3 -m unittest discover -v
+      - name: Install the Python console and browser test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/console"
+          "$RUNNER_TEMP/console/bin/python" -m pip install .
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save playwright-core@1.64.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright-core" install --with-deps chromium
+      - name: Exercise the installed console in Chromium
+        run: |
+          export DSP_LAUNCHER="$RUNNER_TEMP/console/bin/dsp408-controller"
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          node --test tests/browser_smoke.cjs

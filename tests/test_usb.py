@@ -1,14 +1,38 @@
 import tempfile
 import unittest
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 from struct import pack
 from unittest.mock import patch
 
+from dsp408_controller.equalizer import PeqValues
 from dsp408_controller.links import HidLink, USB_DESCRIPTOR, list_usb_devices
 from dsp408_controller.protocol import DspError, decode_frame, encode_frame
 from dsp408_controller.session import DspSession
-from tests.test_session import SimulatedDsp
+from tests.test_session import FIR_OUTPUT_LINKS, SimulatedDsp, set_classic_link_bank, set_unlinked_fir_crossovers
+
+
+@contextmanager
+def fir_hid_session(dsp):
+    replies = deque()
+
+    def write(_fd, report):
+        request = decode_frame(report[1:report[5] + 9])
+        reply = dsp.respond(request)
+        if reply is not None:
+            replies.append(encode_frame(reply))
+        return len(report)
+
+    def read(*_args):
+        if not replies:
+            raise TimeoutError
+        return replies.popleft()
+
+    with patch("dsp408_controller.links.wait_hid"), \
+         patch("dsp408_controller.links.os.write", side_effect=write), \
+         patch("dsp408_controller.links.os.read", side_effect=read):
+        yield DspSession(HidLink(17))
 
 
 class UsbTests(unittest.TestCase):
@@ -41,6 +65,20 @@ class UsbTests(unittest.TestCase):
             self.assertEqual(link.receive(deadline), payload)
         write.assert_called_once_with(17, b"\x00" + encode_frame(b"\x00\x01\x01\x40").ljust(64, b"\x00"))
 
+    def test_native_mini_directory_reads_are_identity_and_slot_bound(self):
+        link = HidLink(17)
+        with patch.object(link, "_send_report") as send:
+            for raw in ("00010114", "00010122", "000102291d"):
+                packet = bytes.fromhex(raw)
+                link.send_mini_preset_read(packet, 1, firmware="4x4MINIPRO V010")
+                send.assert_called_with(packet, 1)
+            send.reset_mock()
+            for firmware, raw in (("4x4MINI V010", "000102291e"), ("4x4MINI V010", "0001022000"),
+                                  ("FIR408 V0113P", "00010122")):
+                with self.subTest(firmware=firmware, raw=raw), self.assertRaises(DspError):
+                    link.send_mini_preset_read(bytes.fromhex(raw), 1, firmware=firmware)
+            send.assert_not_called()
+
     def test_usb_rejects_parameter_write_and_invalid_paths(self):
         with patch("dsp408_controller.links.os.write") as write:
             with self.assertRaises(DspError):
@@ -69,6 +107,65 @@ class UsbTests(unittest.TestCase):
         self.assertEqual(session.settings[0].delay_ms, 1)
         self.assertEqual(session.crossovers[5][1].mode, 20)
         self.assertFalse(replies)
+        self.assertFalse(dsp.received_write)
+
+    def test_fir_usb_out8_gain_requires_ack_and_readback(self):
+        for fault in ("normal", "mismatch", "no-ack", "no-readback"):
+            with self.subTest(fault=fault):
+                dsp = SimulatedDsp("FIR408 V0113P", write_result=fault)
+                set_unlinked_fir_crossovers(dsp)
+                with fir_hid_session(dsp) as session:
+                    dsp.requests.clear()
+                    if fault == "no-ack":
+                        with self.assertRaisesRegex(DspError, "write_unacknowledged"):
+                            session.set_gain(11, -4.5)
+                    elif fault == "no-readback":
+                        with self.assertRaisesRegex(DspError, "readback_failed"):
+                            session.set_gain(11, -4.5)
+                    else:
+                        self.assertEqual(session.set_gain(11, -4.5), fault == "normal")
+                        self.assertEqual(session.settings[11].gain_db, -4.5 if fault == "normal" else -6.0)
+                    expected = [(0x34, (11, 235, 0))]
+                    if fault != "no-ack":
+                        expected.append((0x27, (28,)))
+                    writes = [request for request in dsp.requests if request[0] == 0x34]
+                    self.assertEqual(writes, expected[:1])
+                    start = dsp.requests.index(expected[0])
+                    self.assertEqual(dsp.requests[start:start + len(expected)], expected)
+
+    def test_fir_usb_channel_edits_read_back_the_dsp_values(self):
+        dsp = SimulatedDsp("FIR408 V0113P")
+        set_unlinked_fir_crossovers(dsp)
+        set_classic_link_bank(dsp, (152, 290, 428, 566), (1, 2, 4, 8))
+        dsp.config_overrides[1344] = pack("<HHBBBB", 100, 214, 0, 13, 24, 36)
+        with fir_hid_session(dsp) as session:
+            self.assertTrue(session.set_mute(11, False))
+            self.assertFalse(session.settings[11].muted)
+            self.assertTrue(session.set_polarity(0, True))
+            self.assertTrue(session.settings[0].polarity_inverted)
+            self.assertTrue(session.set_delay(0, 1.0))
+            self.assertEqual(session.settings[0].delay_ms, 1.0)
+            before = session.crossovers[11]
+            self.assertTrue(session.set_crossover(11, 0, 1000, 10, before))
+            self.assertEqual(session.crossovers[11][1], before[1])
+            self.assertTrue(session.set_crossover(11, 1, 20160, 20, session.crossovers[11]))
+            band = session.read_peq(11)[0]
+            status, readback = session.set_peq(11, 0, PeqValues(1000, -2, band.q, "peak", True), band)
+            self.assertEqual(status, "verified")
+            self.assertEqual(readback.gain_db, -2)
+            self.assertTrue(readback.bypassed)
+            with self.assertRaisesRegex(DspError, "read_only"):
+                session.set_fir_mode(11, "fir", "iir")
+
+    def test_fir_usb_rejects_linked_channels_before_sending_a_write(self):
+        dsp = SimulatedDsp("FIR408 V0113P")
+        set_classic_link_bank(dsp, FIR_OUTPUT_LINKS, (1, 2, 4, 8, 16, 32, 192, 0))
+        with fir_hid_session(dsp) as session:
+            with self.assertRaisesRegex(DspError, "scalar_linked"):
+                session.set_gain(11, -4.5)
+            band = session.read_peq(11)[0]
+            with self.assertRaisesRegex(DspError, "peq_linked"):
+                session.set_peq(11, 0, PeqValues(1000, -2, band.q, "peak", True), band)
         self.assertFalse(dsp.received_write)
 
     def test_usb_rejects_regular_file_before_ioctl_can_validate_it(self):

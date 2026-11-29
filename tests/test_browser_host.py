@@ -1,0 +1,254 @@
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+
+from dsp408_controller.browser_host import BrowserHost, HostError
+from dsp408_controller.link_groups import LinkEditStore
+from dsp408_controller.protocol import MINI_FIRMWARE
+from tests.test_session import LoopbackDsp
+
+
+class BrowserHostTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.host = BrowserHost(LinkEditStore(Path(self.folder.name)))
+        self.addCleanup(self.host.disconnect)
+
+    def test_simulator_stale_and_model_isolation(self):
+        self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})
+        desc = self.host.describe()
+        self.assertEqual(desc["outputs"], ["Out1", "Out2", "Out3", "Out4"])
+        before = self.host.read("presets-json", {})
+        request = {"slot": "U02", "name": "Bühne €", "revision": str(before["simulation_revision"])}
+        self.host.write("simulation-store", request)
+        with self.assertRaises(HostError):
+            self.host.write("simulation-store", request)
+        self.host.disconnect()
+        self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[1]})
+        self.assertFalse(self.host.read("presets-json", {})["slots"][1]["available"])
+        self.host.disconnect()
+        self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})
+        self.assertEqual(self.host.read("presets-json", {})["slots"][1]["name"], "Bühne €")
+
+    def test_meter_poll_observes_settings_changes_from_a_second_tab(self):
+        self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})
+        status = self.host.read("status", {})
+        sim_meters = self.host.read("meters", {})
+        self.assertIsNone(sim_meters["recorded_at"])
+        self.assertEqual(sim_meters["settings_version"], status["settings_version"])
+        changed = self.host.write(
+            "mute", {"channel": "Out1", "value": "on", "settings_version": status["settings_version"]}
+        )
+        self.assertEqual(self.host.read("meters", {})["settings_version"], changed["settings_version"])
+        self.assertNotEqual(changed["settings_version"], status["settings_version"])
+        directory = self.host.read("presets-json", {})
+        self.host.write("simulation-recall", {"slot": "F00", "revision": str(directory["simulation_revision"])})
+        self.assertNotEqual(self.host.read("meters", {})["settings_version"], changed["settings_version"])
+        self.assertFalse(self.host.read("status", {})["channels"][4]["muted"])
+
+    def test_real_session_status_scoped_readback_and_stale_draft(self):
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            address, port = peer.server_address
+            self.host.connect(dict(transport="tcp", address=address, port=port))
+            before = datetime.now(UTC)
+            meter_time = datetime.fromisoformat(self.host.read("meters", {})["recorded_at"])
+            self.assertGreaterEqual(meter_time, before)
+            self.assertLessEqual(meter_time, datetime.now(UTC))
+            desc = self.host.describe()
+            self.assertEqual(desc["outputs"][-1], "Out8")
+            self.assertIn("Out8", desc["readChannels"]["fir-backup"])
+            row = self.host.read("status", {})
+            body = dict(channel="Out8", value="-3", settings_version=row["settings_version"])
+            self.assertTrue(self.host.write("gain", body)["ok"])
+            with self.assertRaises(HostError):
+                self.host.write("gain", body)
+            actual = self.host.read("channel-status", {})["channels"][-1]
+            self.assertEqual(actual["gain_db"], -3)
+            self.assertEqual(len(self.host.read("peq-json", {"channel": "Out8"})["bands"]), 9)
+            self.host.disconnect()
+
+    def test_compact_topology_physical_ids_and_usb_permissions(self):
+        with LoopbackDsp("DSP204 V0104") as peer:
+            self.host.connect(
+                dict(transport="tcp", address=peer.server_address[0], port=peer.server_address[1])
+            )
+            desc = self.host.describe()
+            self.assertEqual(desc["inputs"], ["InA", "InB"])
+            self.assertEqual(desc["outputs"], ["Out1", "Out2", "Out3", "Out4"])
+            self.assertEqual(
+                [r["id"] for r in self.host.read("meters", {})["channels"]], desc["inputs"] + desc["outputs"]
+            )
+            with self.assertRaises(HostError):
+                self.host.write("mute", dict(channel="InC", value="on", settings_version="1"))
+            self.host.disconnect()
+
+    def test_compact_capabilities_follow_live_bank_membership_and_dissolution(self):
+        from contextlib import ExitStack
+        from struct import pack
+
+        from tests.test_link_group_edits import editing_peer
+
+        for firmware, last in (("DSP204 V0104", "Out4"), ("DSP206 V0104P", "Out6")):
+            with self.subTest(firmware=firmware), editing_peer(firmware) as peer, ExitStack() as cleanup:
+                self.connect_peer(peer)
+                cleanup.callback(self.host.disconnect)
+                for operation, selection in (("create", "Out2+" + last), ("dissolve", last)):
+                    plan = self.host.write("link-edit-preview", dict(value=operation, channel=selection))
+                    self.host.write("link-edit-apply", dict(value=plan["plan"], arg1="1"))
+                    groups = self.host.read("links-json", {})["outputs"]
+                    targets = self.host.read("capabilities", {})["write_channels"]
+                    independent = [g["channel"] for g in groups if g["state"] == "independent"]
+                    self.assertEqual(last in independent, operation == "dissolve")
+                    for name in ("gain", "mute", "delay", "peq", "crossover"):
+                        self.assertEqual(targets["--set-" + name], ["InA", "InB", *independent])
+                    for name in ("output-compressor", "limiter"):
+                        self.assertEqual(targets["--set-" + name], independent)
+                    for name in ("route", "matrix-gain"):
+                        self.assertEqual(targets["--set-" + name], [g["channel"] for g in groups])
+
+                # An invalid input bank blocks independent-target edits without blocking the other bank.
+                peer.dsp.config_overrides[154] = pack("<H", 0)
+                targets = self.host.read("capabilities", {})["write_channels"]
+                self.assertEqual(targets["--set-gate"], [])
+                self.assertEqual(targets["--set-gain"], [g["channel"] for g in groups])
+
+    def connect_peer(self, peer):
+        return self.host.connect(
+            dict(transport="tcp", address=peer.server_address[0], port=peer.server_address[1])
+        )
+
+    def edit(self, read, operation, channel, value, *args, scoped=False):
+        snapshot = self.host.read(read, {"channel": channel} if scoped else {})
+        body = dict(channel=channel, value=value, settings_version=snapshot["settings_version"])
+        body.update({f"arg{i}": str(arg) for i, arg in enumerate(args, 1)})
+        return self.host.write(operation, body)
+
+    def test_processing_edits_read_back_native_records_with_operation_versions(self):
+        from struct import pack
+        from tests.test_compressors import FIR_RECORD
+        from tests.test_fir_generator import RECORD
+        from tests.test_fir_export import window_data
+        from tests.test_session import set_unlinked_fir_crossovers
+
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            set_unlinked_fir_crossovers(peer.dsp)
+            peer.dsp.config_overrides.update(
+                {
+                    98: pack("<HHBB", 120, 170, 35, 0),
+                    1436: b"\xf7\x00",
+                    792: pack("<5H", 1, 280, 79, 81, 256),
+                    542: FIR_RECORD,
+                    658: pack("<5H", 15, 49, 499, 0, 220),
+                    24: pack("<4H", 9, 0, 10, 0),
+                    1352: RECORD,
+                    1342: b"\x00",
+                    1324: b"Speaker8",
+                }
+            )
+            self.connect_peer(peer)
+            self.assertEqual(self.edit("channel-status", "name", "Out8", "Hall")["readback"]["name"], "Hall")
+            self.assertTrue(
+                self.edit("peq-json", "peq", "InA", "4", 8000, 1.2, -3.14, "low-shelf", "off", scoped=True)[
+                    "ok"
+                ]
+            )
+            self.assertEqual(self.host.read("peq-json", dict(channel="InA"))["bands"][3]["gain_db"], -3.1)
+            self.edit("matrix-json", "route", "Out3", "InA+InD")
+            self.edit("matrix-json", "matrix-gain", "Out3", "InD", -6.29)
+            route = self.host.read("matrix-json", {})["outputs"][2]["inputs"]
+            self.assertEqual([r["channel"] for r in route if r["enabled"]], ["InA", "InD"])
+            self.assertEqual(route[3]["gain_db"], -6.3)
+            self.edit("gates-json", "gate", "InA", "-25.5", 101, 400, 50)
+            self.edit("input-compressors-json", "input-compressor", "InD", "-6.26", 7, 999, 3000, 12, 1000, 9)
+            self.edit("limiters-json", "limiter", "Out1", "-6.5", 15, 10, 100, 0)
+            self.assertEqual(self.host.read("gates-json", {})["inputs"][0]["hold_ms"], 50)
+            self.assertEqual(self.host.read("input-compressors-json", {})["inputs"][3]["type"], 9)
+            self.assertEqual(self.host.read("limiters-json", {})["outputs"][0]["attack_ms"], 10)
+            self.edit("fir-mode-json", "fir-mode", "Out8", "fir", scoped=True)
+            self.edit("fir-json", "fir-generator", "Out8", "lowpass", "0x02", 1000, 1000, 1024)
+            self.assertEqual(self.host.read("fir-mode-json", dict(channel="Out8"))["mode"], "fir")
+            self.assertEqual(self.host.read("fir-json", {})["outputs"][7]["window"], "0x02")
+            self.assertEqual(
+                self.edit("crossovers-json", "crossover", "Out8", "hp", 1000, "bw12")["readback"]["hp"]["mode"],
+                "bw12",
+            )
+            peer.dsp.fir_window_data = window_data(11)
+            self.assertEqual(len(self.host.read("fir-backup", dict(channel="Out8"))["coefficients"]), 512)
+            self.host.disconnect()
+
+    def test_preset_occupancy_and_explicit_link_resume_after_restart(self):
+        from unittest.mock import patch
+        from tests.test_link_group_edits import editing_peer
+        from dsp408_controller.protocol import DspError
+
+        with editing_peer("DSP408 V0104") as peer:
+            self.connect_peer(peer)
+            self.edit("presets-json", "preset-store", None, "U02", "Shows", "")
+            self.host.read("meters", {})
+            self.edit("presets-json", "preset-recall", None, "U02", "Shows")
+            self.host.read("meters", {})
+            self.host.disconnect()
+
+        with editing_peer("DSP408 V0104") as peer:
+            self.connect_peer(peer)
+            plan = self.host.write("link-edit-preview", dict(channel="Out2+Out8", value="create"))
+            self.assertEqual(plan["members"], ["Out2", "Out8"])
+            peer.dsp.drop_link_ack = (5, 130)
+            with patch("dsp408_controller.session.LINK_EDIT_ACK_TIMEOUT", 0.1), self.assertRaises(DspError):
+                self.host.write("link-edit-apply", dict(value=plan["plan"], arg1="1"))
+            self.host.disconnect()
+            self.host = BrowserHost(LinkEditStore(Path(self.folder.name)))
+            self.addCleanup(self.host.disconnect)
+            self.connect_peer(peer)
+            saved = self.host.read("link-edit-capabilities", {})["saved_plan"]
+            self.assertEqual(saved, plan)
+            self.assertNotIn((0x3B, (11, 0)), peer.dsp.requests)
+            peer.dsp.drop_link_ack = None
+            self.assertTrue(self.host.write("link-edit-apply", dict(value=saved["plan"], arg1="1"))["ok"])
+            self.assertEqual(self.host.read("links-json", {})["outputs"][7]["members"], ["Out2", "Out8"])
+            self.host.disconnect()
+
+    def test_native_usb_mini_readback_and_fir_checked_edits(self):
+        from unittest.mock import patch
+        from dsp408_controller.links import HidLink, UsbDevice
+        from tests.test_mini_settings import mini_usb
+        from tests.test_link_group_edits import emulated_hid
+        from tests.test_session import SimulatedDsp, set_unlinked_fir_crossovers
+
+        devices = [
+            UsbDevice("/dev/hidraw8", "Other DSP", False),
+            UsbDevice("/dev/hidraw9", "Selected DSP", True),
+        ]
+        with patch("dsp408_controller.browser_host.list_usb_devices", return_value=devices):
+            targets = self.host.list_targets("usb")
+        self.assertEqual([t["id"] for t in targets], [d.path for d in devices])
+        self.assertEqual([t["accessible"] for t in targets], [False, True])
+        for firmware in (*MINI_FIRMWARE, "FIR408 V0113P"):
+            dsp = mini_usb(firmware).dsp if firmware in MINI_FIRMWARE else SimulatedDsp(firmware)
+            if firmware not in MINI_FIRMWARE:
+                set_unlinked_fir_crossovers(dsp)
+            with (
+                emulated_hid(dsp) as link,
+                patch.object(HidLink, "open", return_value=link) as open_usb,
+                patch.object(HidLink, "__exit__"),
+            ):
+                self.host.connect(dict(transport="usb", id=targets[1]["id"]))
+                open_usb.assert_called_once_with("/dev/hidraw9")
+                cap = self.host.read("capabilities", {})["write_channels"]
+                if firmware in MINI_FIRMWARE:
+                    self.assertEqual(self.host.read("channel-status", {})["channels"][7]["name"], "Speaker4")
+                    self.assertEqual(self.host.read("peq-json", dict(channel="Out4"))["bands"][6]["q"], 13.5)
+                    self.assertEqual(
+                        self.host.read("crossovers-json", {})["outputs"][1]["lp"]["mode"], "unknown"
+                    )
+                    self.assertEqual(self.host.read("test-tone", {})["source"], "sine")
+                    self.assertEqual(self.host.read("presets-json", {})["slots"][-1]["name"], "Main Hall")
+                    self.assertEqual(cap["--set-mute"], [])
+                    self.assertFalse(dsp.received_write)
+                else:
+                    self.assertIn("Out8", cap["--set-gain"])
+                    self.assertNotIn("--set-name", cap)
+                    self.assertTrue(self.edit("channel-status", "gain", "Out8", "-3")["ok"])
+                self.host.disconnect()

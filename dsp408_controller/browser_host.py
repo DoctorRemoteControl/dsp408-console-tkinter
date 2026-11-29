@@ -1,0 +1,549 @@
+"""One native DSP session shared by the desktop browser tabs.
+
+The HTTP server serializes calls into this object. Each read stores its native records
+with a revision. Edits use those records as the baseline for DspSession's device checks.
+"""
+
+from contextlib import ExitStack
+from datetime import UTC, datetime
+from hashlib import sha256
+import secrets
+import sys
+
+from . import browser_data as data
+from .compressors import CompressorValues
+from .equalizer import PeqValues
+from .fir_generator import FirGeneratorValues
+from .gates import GateValues
+from .limiters import LimiterValues
+from .link_groups import LinkEditStore
+from .links import HidLink, TcpLink, list_usb_devices
+from .mini_simulation import MiniPresetSimulation
+from .protocol import CHANNELS, CROSSOVER_MODES, FIR_FIRMWARE, MINI_FIRMWARE, uses_classic_meters
+from .session import DspSession
+
+
+class HostError(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def toggle(value, off="off", on="on"):
+    if value not in (off, on):
+        raise HostError("Invalid switch value")
+    return value == on
+
+
+def checked(result):
+    status = result[0] if isinstance(result, tuple) else result
+    if status == "stale":
+        raise HostError("The device settings changed. Read the settings again.", 409)
+    if status not in ("verified", True):
+        raise HostError("The DSP acknowledged the change, but reported a different value.", 502)
+
+
+class BrowserHost:
+    def __init__(self, plans=None):
+        self.plans = plans or LinkEditStore()
+        self.simulators = {}
+        self.sim_versions = {}
+        self.native = ExitStack()
+        self.session = self.simulator = self.preview = None
+        self.transport = self.target = self.firmware = None
+        self.identity = secrets.token_hex(16)
+        self.snapshots = {}
+        self.sequence = 0
+
+    def list_targets(self, transport):
+        if transport == "simulation":
+            return [dict(id=f, label=f) for f in MINI_FIRMWARE]
+        if transport == "usb":
+            return [
+                dict(id=d.path, label=f"{d.name} ({d.path})", accessible=d.accessible)
+                for d in list_usb_devices()
+            ]
+        return []
+
+    def connect(self, options):
+        if self.firmware:
+            raise HostError("Disconnect the current device first.", 409)
+        transport = options.get("transport")
+        if transport == "simulation":
+            firmware = options.get("id")
+            if firmware not in MINI_FIRMWARE:
+                raise HostError("Select a Mini simulation model")
+            if firmware not in self.simulators:
+                self.simulators[firmware] = MiniPresetSimulation(firmware)
+                self.sim_versions[firmware] = 0
+            self.simulator = self.simulators[firmware]
+            self.target = dict(transport=transport, id=firmware)
+            self.firmware = firmware
+        else:
+            with ExitStack() as stack:
+                if transport == "tcp":
+                    host, port = options["address"], int(options.get("port") or 9761)
+                    link = stack.enter_context(TcpLink.open(host, port))
+                    target = dict(transport=transport, address=host, port=port)
+                elif transport == "usb":
+                    target = dict(transport=transport, id=options["id"])
+                    link = stack.enter_context(HidLink.open(options["id"]))
+                else:
+                    raise HostError("Unknown DSP transport")
+                pending = link.endpoint and self.plans.load(link.endpoint)
+                session = DspSession(link, pending_link_edit=bool(pending))
+                self.native = stack.pop_all()
+                self.session, self.firmware, self.target = session, session.firmware, target
+        self.transport = transport
+        self.identity = secrets.token_hex(16)
+        return self.describe()
+
+    def disconnect(self):
+        self.session = self.simulator = self.preview = None
+        self.transport = self.target = self.firmware = None
+        self.identity = secrets.token_hex(16)
+        self.snapshots.clear()
+        self.native.close()
+        return self.describe()
+
+    def describe(self):
+        transports = ["tcp", *(["usb"] if sys.platform.startswith("linux") else []), "simulation"]
+        inputs, outputs, reads, writes, actions = self._features()
+        label = self.firmware or ""
+        if self.simulator:
+            label += " · Simulation"
+        elif self.target:
+            label += " · " + (self.target.get("id") or f"{self.target['address']}:{self.target['port']}")
+        return dict(
+            connected=bool(self.firmware),
+            label=label,
+            inputs=inputs,
+            outputs=outputs,
+            transport=self.transport,
+            transports=transports,
+            reads=list(reads),
+            readChannels=reads,
+            writes=[*actions, *writes],
+            target=self.target,
+            identity=self.identity,
+            canQuit=True,
+            bandCounts={c: 7 for c in outputs} if self.firmware in MINI_FIRMWARE else {},
+        )
+
+    def _features(self):
+        return data.features(self.firmware, self.session) if self.firmware else ([], [], {}, {}, [])
+
+    def _record(self, key, baseline, result):
+        previous = self.snapshots.get(key)
+        if not previous or previous[1] != baseline:
+            self.sequence += 1
+            self.snapshots[key] = (str(self.sequence), baseline)
+        return dict(result, settings_version=self.snapshots[key][0])
+
+    def _baseline(self, key, body):
+        previous = self.snapshots.get(key)
+        if not previous or previous[0] != body.get("settings_version"):
+            raise HostError("The settings revision changed. Read the settings again.", 409)
+        return previous[1]
+
+    def _channel_status(self, mini=None):
+        inputs, outputs, *_ = self._features()
+        state = mini.channels if mini else self.session.settings
+        names = mini.names if mini else self.session.channel_names
+        active = self.simulator.directory().active if self.simulator else self.session.active_preset
+        raw_names = names if mini else self.session.channel_name_records
+        rows = []
+        for c in inputs + outputs:
+            index = CHANNELS.index(c)
+            name = names[index] if raw_names[index] is None else names[index] or ""
+            rows.append(data.scalar(c, state[index], name))
+        result = dict(channels=rows, preset_name=active.name if active else None)
+        return self._record("status", (state, raw_names, active), result)
+
+    def _meters(self):
+        inputs, outputs, *_ = self._features()
+        session = self.session
+        meters = (
+            session.read_meters(on_delayed=lambda: None) if session else [None] * (len(inputs) + len(outputs))
+        )
+        recorded_at = datetime.now(UTC).isoformat() if session else None
+        rows = []
+        for c, m in zip(inputs + outputs, meters, strict=True):
+            row = dict(
+                id=c,
+                level_db=m.level_db if m else None,
+                clip=m.clip if m else None,
+                limiter_active=m.limiter if m else None,
+            )
+            if c in outputs and m and (uses_classic_meters(self.firmware) or self.firmware in MINI_FIRMWARE):
+                row["output_dynamics"] = dict(overview_indicator=m.panel_limit, compressor_active=m.compressor)
+                if self.firmware in MINI_FIRMWARE:
+                    row["limiter_active"] = m.panel_limit
+            rows.append(row)
+        result = dict(channels=rows, recorded_at=recorded_at)
+        if self.firmware in MINI_FIRMWARE:
+            signal, clip = (session.mini_input_flags if session else None) or (None, None)
+            result.update(input_signal=signal, input_clip=clip)
+        return result
+
+    def _mini(self):
+        return self.simulator.settings() if self.simulator else self.session.read_mini_settings()
+
+    def read(self, op, query):
+        inputs, outputs, reads, writes, actions = self._features()
+        channel = query.get("channel")
+        if op not in reads or (channel is not None and channel not in reads[op]):
+            raise HostError("This read is unavailable for the selected device or channel.", 405)
+        fw, s = self.firmware, self.session
+        if op == "capabilities":
+            targets = data.write_targets(s, writes)
+            targets.setdefault("--set-mute", [])
+            targets.setdefault("--set-gain", [])
+            result = dict(
+                write_channels=targets,
+                preset_write="preset-store" in actions,
+                fir_import_channels=[],
+                link_edit="link-edit-apply" in actions,
+            )
+        elif op == "meters":
+            result = self._meters()
+            # A recall or verified link edit invalidates status across all tabs.
+            # The next status read establishes the revision of the new snapshot.
+            status = self.snapshots.get("status")
+            result["settings_version"] = status[0] if status else str(self.sequence + 1)
+        elif op in ("status", "channel-status"):
+            mini = self._mini() if fw in MINI_FIRMWARE else None
+            result = self._channel_status(mini)
+            if op == "status":
+                meters = self._meters()
+                result.update({k: v for k, v in meters.items() if k != "channels"})
+                for row, meter in zip(result["channels"], meters["channels"], strict=True):
+                    row.update(meter)
+        elif op in data.PRESETS:
+            directory = (
+                self.simulator.directory()
+                if self.simulator
+                else s.read_mini_presets()
+                if fw in MINI_FIRMWARE
+                else s.read_presets()
+            )
+            slots = directory.slots
+            if op == "active-preset-slot":
+                slot = directory.active.slot
+                result = dict(slot=slots[slot].label if slot is not None else None)
+            elif op == "preset-name-json":
+                selector = query["value"]
+                name = directory.active.name if selector == "active" else self._slot(slots, selector).name
+                result = dict(slot=selector, name=name or "")
+            else:
+                result = dict(
+                    active_name=directory.active.name or "",
+                    slots=[dict(slot=p.label, name=p.name or "", available=p.occupied) for p in slots[1:]],
+                )
+            result = self._record("presets-json", directory, result)
+            if self.simulator:
+                result["simulation_revision"] = self.sim_versions[fw]
+        elif op == "fir-backup":
+            index = CHANNELS.index(channel)
+            result = dict(
+                channel=channel, name=s.channel_names[index] or "", coefficients=s.read_fir_coefficients(index)
+            )
+        elif op == "fir-mode-json":
+            mode = s.fir_modes[CHANNELS.index(channel)]
+            result = self._record((op, channel), mode, dict(channel=channel, mode=mode))
+        elif op == "fir-json":
+            states = dict(zip(outputs, s.read_fir_generators(), strict=True))
+            rows = []
+            for c, state in states.items():
+                row = dict(channel=c)
+                if state:
+                    v = state.values
+                    row.update(
+                        type=v.kind,
+                        window=data.WINDOWS[v.window] if v.window is not None else None,
+                        hp_hz=v.high_pass_hz,
+                        lp_hz=v.low_pass_hz,
+                        taps=v.taps,
+                    )
+                rows.append(row)
+            result = self._record(op, states, dict(outputs=rows))
+        elif op.startswith("link-edit-"):
+            groups = s.read_editable_link_groups()
+            result = self._links(groups)
+            result.update(
+                endpoint=self._endpoint(), active_slot=s.active_preset.slot if s.active_preset else None
+            )
+            saved = self.plans.load(s.link_edit_endpoint)
+            if saved and saved.firmware == fw:
+                result["saved_plan"] = self._plan_view(saved)
+        else:
+            result = self._read_processing(op, channel, inputs, outputs)
+        return {**result, "firmware": fw}
+
+    @staticmethod
+    def _slot(slots, selector):
+        for slot in slots:
+            if slot.label == selector:
+                return slot
+        raise HostError("Invalid preset slot")
+
+    def _links(self, groups):
+        inputs, outputs, *_ = self._features()
+
+        def records(ids):
+            return [data.link_row(c, groups[CHANNELS.index(c)]) for c in ids]
+
+        return dict(inputs=records(inputs), outputs=records(outputs))
+
+    def _read_processing(self, op, channel, inputs, outputs):
+        s = self.session
+        mini = self._mini() if self.firmware in MINI_FIRMWARE else None
+        if op == "test-tone":
+            tone = mini.tone if mini else s.read_test_tone()
+            return self._record(op, tone, data.tone_row(self.firmware, tone))
+        if op in ("links-json", "mini-links-json"):
+            groups = mini.links if mini else s.read_link_groups()
+            if op == "links-json":
+                return self._links(groups)
+
+            def bank(ids):
+                first = CHANNELS.index(ids[0])
+                selected = groups[first : first + len(ids)]
+                return dict(
+                    raw_masks=mini.link_words[first : first + len(ids)],
+                    groups=[
+                        [CHANNELS[i] for i in group.members]
+                        for i, group in enumerate(selected, first)
+                        if group and i == group.owner
+                    ],
+                )
+
+            return dict(inputs=bank(inputs), outputs=bank(outputs))
+        if op == "peq-json":
+            index = CHANNELS.index(channel)
+            bands = mini.peq[index - 4] if mini else s.read_peq(index)
+            result = dict(
+                channel=channel,
+                bands=[data.peq_row(i, b) for i, b in enumerate(bands, 1)],
+                global_bypass=next((b.global_bypassed for b in bands if b), None),
+            )
+            return self._record((op, channel), bands, result)
+        if op == "matrix-json":
+            states = dict(zip(outputs, mini.routes if mini else s.read_matrix(), strict=True))
+            rows = []
+            for c, row in states.items():
+                points = []
+                for i, source in enumerate(inputs):
+                    points.append(
+                        dict(
+                            channel=source,
+                            enabled=row[i] if mini else row.routes_input(i) if row else None,
+                            gain_db=None if mini or not row else row.gains_db[i],
+                        )
+                    )
+                rows.append(dict(channel=c, inputs=points))
+            return self._record(op, states, dict(outputs=rows))
+        if op == "crossovers-json":
+            ids = self._features()[2][op]
+            pairs = (
+                {c: mini.crossovers[i] for i, c in enumerate(outputs)}
+                if mini
+                else {c: s.crossovers[CHANNELS.index(c)] for c in ids}
+            )
+            links = self._links(mini.links if mini else s.read_link_groups())
+            result = {
+                bank: [data.crossover_row(c, pairs[c]) for c in ids if c in channels]
+                for bank, channels in (("inputs", inputs), ("outputs", outputs))
+            }
+            result.update(input_links=links["inputs"], output_links=links["outputs"])
+            return self._record(op, (pairs, links), result)
+        bank = "inputs" if op in ("gates-json", "input-compressors-json") else "outputs"
+        if op == "gates-json":
+            items = mini.gates if mini else s.read_gates()
+        elif op == "limiters-json":
+            items = s.read_limiters()
+        elif op in ("input-compressors-json", "output-compressors-json"):
+            items = mini.compressors if mini else s.read_compressors()
+        else:
+            raise HostError("Unsupported DSP operation", 405)
+        states = dict(zip(inputs if bank == "inputs" else outputs, items, strict=True))
+        return self._record(
+            op, states, {bank: [data.dynamics_row(c, state, bool(mini)) for c, state in states.items()]}
+        )
+
+    def _endpoint(self):
+        host, port = self.session.link_edit_endpoint
+        return f"{host}:{port}" if port else host
+
+    def _plan_view(self, plan):
+        token = sha256(repr(plan).encode()).hexdigest()
+        result = dict(
+            firmware=plan.firmware,
+            endpoint=self._endpoint(),
+            active_slot=plan.active_slot,
+            operation=plan.edit.request.operation,
+            members=[CHANNELS[i] for i in plan.edit.members],
+            plan=token,
+        )
+        if plan.fir_taps is not None:
+            result["fir_taps"] = plan.fir_taps
+        return result
+
+    def _link_edit(self, op, body):
+        s = self.session
+        saved = self.plans.load(s.link_edit_endpoint)
+        if op == "link-edit-preview":
+            if saved:
+                raise HostError("Resolve the saved link change first.", 409)
+            channels = tuple(CHANNELS.index(c) for c in body["channel"].split("+"))
+            self.preview = s.plan_link_edit(body["value"], channels)
+            return self._plan_view(self.preview)
+        plan = saved or self.preview
+        if not plan or plan.firmware != self.firmware or body.get("value") != self._plan_view(plan)["plan"]:
+            raise HostError("This plan belongs to a different device or revision.", 409)
+        if op == "link-edit-apply":
+            if body.get("arg1") != "1":
+                raise HostError("The link change requires explicit confirmation.")
+            if not saved:
+                self.plans.save(plan)
+            s.apply_link_edit(plan, resume=bool(saved))
+        self.plans.remove(s.link_edit_endpoint)
+        self.preview = None
+        self.snapshots.clear()
+        return dict(ok=True, outcome="verified") if op == "link-edit-apply" else dict(ok=True)
+
+    def write(self, op, body):
+        inputs, _, _, channels, actions = self._features()
+        c = body.get("channel")
+        if op not in actions and c not in channels.get(op, ()):
+            raise HostError("This change is unavailable for the selected device or channel.", 405)
+        if op.startswith("link-edit-"):
+            return self._link_edit(op, body)
+        s = self.session
+        if s and s.link_edit_endpoint and self.plans.load(s.link_edit_endpoint):
+            raise HostError("Resolve the saved link change first.", 409)
+        if self.simulator and op.startswith("simulation-"):
+            return self._change_simulation(op, body)
+        index = CHANNELS.index(c) if c else None
+        v = body["value"]
+        if op in data.SCALARS:
+            baseline = self._baseline("status", body)
+            if self.simulator:
+                self.simulator.set_mute(toggle(v))
+                self.sim_versions[self.firmware] += 1
+            elif op == "name":
+                checked(s.set_channel_name(index, v, baseline[1][index]))
+            elif op == "phase":
+                checked(s.set_polarity(index, toggle(v, "normal", "inverted")))
+            elif op == "mute":
+                checked(s.set_mute(index, toggle(v)))
+            else:
+                checked((s.set_gain if op == "gain" else s.set_delay)(index, float(v)))
+            current = self._channel_status(self._mini() if self.simulator else None)
+            row = next(r for r in current["channels"] if r["id"] == c)
+            return dict(
+                ok=True,
+                outcome="verified",
+                settings_version=current["settings_version"],
+                readback={"id": c, data.SCALARS[op]: row[data.SCALARS[op]]},
+            )
+        if op in ("test-tone-source", "test-tone-sine"):
+            self._baseline("test-tone", body)
+            tone = (
+                s.set_test_tone(data.SOURCES.index(v)) if op.endswith("source") else s.set_test_tone(3, int(v))
+            )
+            current = self._record("test-tone", tone, data.tone_row(self.firmware, tone))
+            return dict(
+                ok=True, outcome="verified", readback=current, settings_version=current["settings_version"]
+            )
+        if op in ("preset-store", "preset-recall"):
+            directory = self._baseline("presets-json", body)
+            slot = self._slot(directory.slots, v)
+            if v != "F00" and (slot.name or "") != body.get("arg2" if op == "preset-store" else "arg1"):
+                raise HostError("The preset slot name changed.", 409)
+            checked(
+                s.recall_preset(slot)
+                if op == "preset-recall"
+                else s.store_preset(slot, body["arg1"], overwrite=slot.occupied)
+            )
+            self.snapshots.clear()
+            return dict(ok=True, outcome="verified")
+        key = {
+            "peq": ("peq-json", c),
+            "fir-mode": ("fir-mode-json", c),
+            "route": "matrix-json",
+            "matrix-gain": "matrix-json",
+            "gate": "gates-json",
+            "limiter": "limiters-json",
+            "crossover": "crossovers-json",
+            "fir-generator": "fir-json",
+            "output-compressor": "output-compressors-json",
+            "input-compressor": "input-compressors-json",
+        }[op]
+        baseline = self._baseline(key, body)
+        args = [body.get(f"arg{i}") for i in range(1, 7)]
+        result = dict(ok=True, outcome="verified")
+        if op == "peq":
+            band = int(v) - 1
+            if not 0 <= band < len(baseline):
+                raise HostError("Invalid EQ band")
+            values = PeqValues(float(args[0]), float(args[2]), float(args[1]), args[3], toggle(args[4]))
+            checked(s.set_peq(index, band, values, baseline[band]))
+        elif op == "fir-mode":
+            checked(s.set_fir_mode(index, v, baseline))
+        elif op == "route":
+            members = [] if v == "off" else v.split("+")
+            if len(set(members)) != len(members) or any(m not in inputs for m in members):
+                raise HostError("Invalid routing input")
+            mask = sum(1 << inputs.index(m) for m in members)
+            checked(s.set_route(index, mask, baseline[c]))
+        elif op == "matrix-gain":
+            checked(s.set_matrix_gain(index, inputs.index(v), float(args[0]), baseline[c]))
+        elif op == "gate":
+            values = GateValues(float(v), int(args[0]), int(args[1]), int(args[2]))
+            checked(s.set_gate(index, values, baseline[c]))
+        elif op == "limiter":
+            if self.firmware == FIR_FIRMWARE:
+                ratio, attack, release, knee = map(int, args[:4])
+            else:
+                # The fixed-ratio editor omits the ratio field.
+                attack, release, knee = map(int, args[:3])
+                ratio = None
+            checked(s.set_limiter(index, LimiterValues(float(v), ratio, attack, release, knee), baseline[c]))
+        elif op.endswith("-compressor"):
+            values = CompressorValues(
+                float(v),
+                *map(int, args[:4]),
+                float(args[4]) if args[4] is not None else None,
+                int(args[5]) if args[5] is not None else None,
+            )
+            checked(s.set_compressor(index, values, baseline[c]))
+        elif op == "crossover":
+            side = ("hp", "lp").index(v)
+            checked(
+                s.set_crossover(
+                    index, side, float(args[0]), CROSSOVER_MODES.index(args[1].upper()), baseline[0][c]
+                )
+            )
+            result["readback"] = data.crossover_row(c, s.crossovers[index])
+        elif op == "fir-generator":
+            values = FirGeneratorValues(
+                v, data.WINDOWS.index(args[0]), float(args[1]), float(args[2]), int(args[3])
+            )
+            checked(s.set_fir_generator(index, values, baseline[c]))
+        self.snapshots.pop(key, None)
+        return result
+
+    def _change_simulation(self, op, body):
+        sim = self.simulator
+        version = self.sim_versions[self.firmware]
+        if str(version) != str(body.get("revision")):
+            raise HostError("The simulated configuration changed.", 409)
+        slot = self._slot(sim.directory().slots, body["slot"])
+        if op == "simulation-store":
+            sim.store(slot.number, body["name"], slot if slot.occupied else None)
+        else:
+            sim.recall(slot.number)
+        self.sim_versions[self.firmware] += 1
+        self.snapshots.clear()
+        return dict(ok=True, outcome="verified", simulation_revision=version + 1)
