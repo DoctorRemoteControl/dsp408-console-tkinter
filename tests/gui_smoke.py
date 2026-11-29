@@ -16,7 +16,7 @@ from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, wor
 from tests.test_compact_meters import set_unlinked_crossovers
 from tests.test_link_groups import FIR_VERSIONS, set_classic_link_groups, set_compact_link_groups, set_fir_link_groups
 from tests.test_mini_settings import mini_usb
-from tests.test_session import LoopbackDsp, SimulatedUsb
+from tests.test_session import LoopbackDsp, SimulatedUsb, set_unlinked_fir_crossovers
 from tests.test_tone import tone_fixture
 from tests.test_v0104p_readback import FIRMWARE as V0104P, populate_v0104p_configuration
 
@@ -518,6 +518,7 @@ def check_compact_meter_view():
 
 def check_fir_channel_editor():
     with LoopbackDsp("FIR408 V0113P") as peer:
+        set_unlinked_fir_crossovers(peer.dsp)
         peer.dsp.config_overrides[1344] = pack("<HHBBBB", 170, 214, 0, 13, 24, 36)
         root = tk.Tk()
         try:
@@ -546,6 +547,7 @@ def check_fir_channel_editor():
             editor.channel.current(11)
             editor.channel.event_generate("<<ComboboxSelected>>")
             root.update()
+            wait(root, lambda: not editor.link_read_pending)
             assert editor.filters.winfo_manager() == "grid"
             assert editor.frequencies[0].get() == "1000,00"
             editor.frequencies[1].delete(0, "end")
@@ -743,9 +745,11 @@ def check_routing_matrix():
             root.destroy()
 
 
-def check_linked_crossover():
-    with LoopbackDsp("DSP408 V0104") as peer:
-        set_classic_link_groups(peer.dsp)
+def check_linked_crossover(firmware):
+    with LoopbackDsp(firmware) as peer:
+        fir = firmware == "FIR408 V0113P"
+        (set_fir_link_groups if fir else set_classic_link_groups)(peer.dsp)
+        owner, follower = (674, 890) if fir else (678, 886)
         root = tk.Tk()
         app = ControllerWindow(root)
         try:
@@ -756,8 +760,11 @@ def check_linked_crossover():
             app.editor_button.invoke()
             editor = app.editor
             wait(root, lambda: editor.link_value.cget("text").startswith("Owner InA"))
-            assert editor.filter_buttons[0].instate(("disabled",))
-            assert "linked" in editor.lock_reason.cget("text").lower()
+            if fir:
+                assert not editor.lock_reason.winfo_manager()
+            else:
+                assert editor.filter_buttons[0].instate(("disabled",))
+                assert "linked" in editor.lock_reason.cget("text").lower()
             editor.output_table.selection_set("11")
             root.update()
             assert editor.index == 11
@@ -767,8 +774,8 @@ def check_linked_crossover():
             root.update()
             assert editor.filter_buttons[0].instate(("!disabled",))
             # Another controller forms a group after this snapshot.
-            peer.dsp.config_overrides[678] = pack("<H", 5)
-            peer.dsp.config_overrides[886] = pack("<H", 0)
+            peer.dsp.config_overrides[owner] = pack("<H", 5)
+            peer.dsp.config_overrides[follower] = pack("<H", 0)
             editor.filter_buttons[0].invoke()
             wait(root, lambda: app.status_code[0] == "crossover_linked")
             assert "Members Out1, Out3" in editor.link_value.cget("text")
@@ -832,7 +839,8 @@ def check_link_groups(firmware):
 
 
 def check_usb_channel_view():
-    check_linked_crossover()
+    for firmware in ("DSP408 V0104", "FIR408 V0113P"):
+        check_linked_crossover(firmware)
     for firmware in ("DSP408 V0104", "DSP408 V0104P", "DSP204 V0104", "DSP206 V0104P", *FIR_VERSIONS):
         check_link_groups(firmware)
         collect()

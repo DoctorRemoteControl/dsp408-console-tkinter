@@ -7,11 +7,10 @@ from dsp408_controller.links import TcpLink
 from dsp408_controller.protocol import DspError, encode_frame
 from dsp408_controller.session import DspSession
 from tests.test_session import (
-    CLASSIC_INPUT_LINKS, CLASSIC_OUTPUT_LINKS, LoopbackDsp, SimulatedUsb, reply, set_classic_link_bank,
+    CLASSIC_INPUT_LINKS, CLASSIC_OUTPUT_LINKS, FIR_OUTPUT_LINKS, LoopbackDsp, SimulatedUsb, reply, set_classic_link_bank,
 )
 
 FIR_INPUT_LINKS = (152, 290, 428, 566)
-FIR_OUTPUT_LINKS = (674, 782, 890, 998, 1106, 1214, 1322, 1430)
 FIR_VERSIONS = ("FIR408 V0113P", "FIR408 V0115P")
 COMPACT_VERSIONS = ("DSP204 V0104", "DSP204 V0104P", "DSP206 V0104", "DSP206 V0104P")
 
@@ -95,6 +94,8 @@ class LinkGroupTests(unittest.TestCase):
             session = DspSession(link)
             with self.assertRaisesRegex(DspError, "read_only"):
                 session.set_gain(11, -6)
+            with self.assertRaisesRegex(DspError, "read_only"):
+                session.set_crossover(11, 0, 1000, 10, session.crossovers[11])
             self.assertFalse(peer.dsp.received_write)
 
     def test_bad_bank_cannot_report_an_independent_channel(self):

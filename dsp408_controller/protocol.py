@@ -364,7 +364,7 @@ def compact_crossover_link_addresses(firmware: str, channel: int) -> tuple[int, 
 
 
 def crossover_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
-    if firmware == CLASSIC_FIRMWARE:
+    if firmware == CLASSIC_FIRMWARE or (firmware == FIR_FIRMWARE and channel >= FIRST_OUTPUT):
         return channel_link_addresses(firmware, channel)
     if supports_compact_crossover(firmware):
         return compact_crossover_link_addresses(firmware, channel)

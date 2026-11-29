@@ -136,13 +136,13 @@ Filter frequency is quantized to the device's steps.
 When saving a filter, the app first reads both filters and checks that
 they match the editor's starting values. If the DSP has changed, the
 editor displays the current values for review. Each crossover write
-verifies both filters from the DSP. DSP408 V0104 crossover edits require
-an unlinked target and verify that every link setting in its input or output
+verifies both filters from the DSP. DSP408 V0104 and FIR408 V0113P crossover
+edits require an unlinked target and verify that every link setting in its
 bank is identical after the write. Opening **Channel settings** on DSP204,
 DSP206 and DSP408 V0104/V0104P or FIR408 V0113P/V0115P reads the link groups
-over LAN or USB. On DSP408 V0104, DSP204 and DSP206 over LAN,
-linked and unconfirmed channels show the reason
-that crossover editing is locked. **Read links** refreshes both banks. If
+over LAN or USB. Over LAN, DSP408 V0104, DSP204 and DSP206 channels and
+FIR408 V0113P outputs show why crossover editing is locked when links are
+present or unconfirmed. **Read links** refreshes both banks. If
 another controller links the channel after opening, the pre-write check
 prevents the change and refreshes the displayed group.
 

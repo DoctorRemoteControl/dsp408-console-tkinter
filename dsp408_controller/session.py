@@ -489,9 +489,8 @@ class DspSession:
         selector = index - 2 if compact and index >= FIRST_OUTPUT else index
         self._write_and_refresh(index, command, args, blocks, selector=selector if compact else None)
         verified = decode_crossover(location, self._blocks) == expected
-        if link_addresses and (
-            not verified or links != tuple(read_word(address, self._blocks) for address in link_addresses)
-        ):
+        links_changed = links != tuple(read_word(address, self._blocks) for address in link_addresses)
+        if links_changed or ((compact or self.firmware == CLASSIC_FIRMWARE) and not verified):
             self._needs_reconnect = True
             raise DspError("crossover_unverified", CHANNELS[index])
         return verified

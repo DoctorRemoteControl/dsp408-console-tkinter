@@ -23,7 +23,7 @@ from .protocol import (
     CHANNEL_LINK_FIRMWARES, CHANNELS, CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS,
     CROSSOVER_MODES, DELAY_STEPS_PER_MS, FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
     ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
-    crossover_frequency_word, crossover_location, decode_label, delay_word, encode_channel_name, gain_word,
+    crossover_frequency_word, crossover_link_addresses, crossover_location, decode_label, delay_word, encode_channel_name, gain_word,
     is_meter_only_firmware, meter_channel_indices, supports_compact_crossover, supports_compact_scalars, uses_classic_meters,
 )
 from .routing import supports_compact_matrix
@@ -673,7 +673,7 @@ class ChannelEditor:
         self.polarity.configure(state="readonly" if polarity else "disabled")
         self.polarity_button.configure(state="normal" if polarity else "disabled")
         group = self.link_groups[self.index] if self.index >= 0 and self.link_groups else None
-        guarded = firmware == CLASSIC_FIRMWARE or compact
+        guarded = bool(crossover_link_addresses(firmware, self.index))
         independent = not guarded or (group is not None and group.members == (self.index,))
         for index, (mode, frequency, button) in enumerate(zip(self.modes, self.frequencies, self.filter_buttons)):
             can_write = crossover_editable and independent and self.pair is not None and self.pair[index].writable
@@ -726,7 +726,7 @@ class ChannelEditor:
             )
         self.link_value.configure(text=controller.tr("link_group_reading") if self.link_read_pending else text)
         firmware = controller.firmware.get()
-        guarded = firmware == CLASSIC_FIRMWARE or supports_compact_crossover(firmware)
+        guarded = bool(crossover_link_addresses(firmware, self.index))
         locked = visible and guarded and controller.mode.get() == "LAN" and (
             group is None or len(group.members) != 1
         )
