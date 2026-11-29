@@ -109,6 +109,8 @@ class SimulatedDsp:
                 size = 24
             elif self.firmware.startswith("DSP206 V0104") and index == 18:
                 size = 28
+            elif self.firmware.startswith("4x4MINI") and index == 9:
+                size = 30
             block = bytearray(size)
             if index == 28:
                 gain = 24 if self.fir else 0

@@ -15,6 +15,7 @@ from dsp408_controller.ui import ControllerWindow
 from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, words as dynamics_words
 from tests.test_compact_meters import set_unlinked_crossovers
 from tests.test_link_groups import set_classic_link_groups
+from tests.test_mini_settings import mini_usb
 from tests.test_session import LoopbackDsp, SimulatedUsb
 from tests.test_tone import tone_fixture
 from tests.test_v0104p_readback import FIRMWARE as V0104P, populate_v0104p_configuration
@@ -227,7 +228,7 @@ def check_lan_connection():
 
 def check_mini_meter_view():
     firmware = "4x4MINIPRO V010"
-    usb = SimulatedUsb(firmware)
+    usb = mini_usb(firmware)
     usb.dsp.config_overrides[170] = b"\x01"
     usb.dsp.meter_overrides = {0: bytes.fromhex("00 08 00"), 24: bytes((1, 2, 1))}
     device = UsbDevice("/dev/hidraw99", "Simulated Mini Pro", True)
@@ -249,6 +250,26 @@ def check_mini_meter_view():
             assert names == ["InA", "InB", "InC", "InD", "Out1", "Out2", "Out3", "Out4"]
             assert app.editor_button.winfo_manager() == ""
             assert all(row.apply_button.instate(("disabled",)) for row in app.rows)
+            app.mini_button.invoke()
+            view = app.mini_settings
+            wait(root, lambda: bool(view.tables["mini_channels"].get_children()))
+            assert view.tables["mini_channels"].item("7", "values")[1] == "Speaker4"
+            assert view.tables["routing_matrix"].item("3", "values")[1:] == ("Aus", "Ein", "Aus", "Ein")
+            assert len(view.tables["equalizer"].get_children()) == 28
+            assert "301" in " ".join(view.tables["crossover"].item("1", "values"))
+            assert "Limit" in view.tables["output_compressors"].item("3", "values")
+            assert "31,5 Hz" in view.tables["test_tone"].item("0", "values")
+            view.tabs.select(view.pages["presets"])
+            wait(root, lambda: len(view.tables["presets"].get_children()) == 31)
+            assert "U30" in view.active.get() and "Live Mix" in view.active.get()
+            assert "Main Hall" in view.tables["presets"].item("30", "values")
+            assert "Default Preset" in view.tables["presets"].item("1", "values")
+            app.language_choice.set("English")
+            app.change_language()
+            assert view.tables["routing_matrix"].item("3", "values")[1:] == ("Off", "On", "Off", "On")
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            assert not usb.dsp.received_write
             usb.dsp.meter_overrides[24] = bytes((0, 1, 2))
             wait(root, lambda: app.mini_status.cget("text") == "Eingangssignal aktiv · Eingangs-CLIP unbekannt")
             app.connect_button.invoke()
@@ -515,6 +536,20 @@ def check_fir_channel_editor():
             assert editor.frequencies[0].get() == "1000,00"
             editor.frequencies[1].delete(0, "end")
             editor.frequencies[1].insert(0, "4000,0")
+            overview = editor.output_table
+            assert len(overview.get_children()) == 8
+            assert "1000,00" in " ".join(overview.item("11", "values"))
+            editor.delay_var.set("3,5")
+            editor.name_var.set("Draft")
+            overview.selection_set("4")
+            root.update()
+            assert editor.index == 4
+            overview.selection_set("11")
+            root.update()
+            assert editor.index == 11
+            assert editor.frequencies[1].get() == "4000,0"
+            assert editor.delay_var.get() == "3,5" and editor.name_var.get() == "Draft"
+            assert "4000,0" not in " ".join(overview.item("11", "values"))
             editor.modes[0].current(10)
             editor.filter_buttons[0].invoke()
             wait(root, lambda: app.crossovers[11][0].mode == 10)
@@ -694,6 +729,44 @@ def check_routing_matrix():
             root.destroy()
 
 
+def check_linked_crossover():
+    with LoopbackDsp("DSP408 V0104") as peer:
+        set_classic_link_groups(peer.dsp)
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.host.set(peer.server_address[0])
+            app.port.set(str(peer.server_address[1]))
+            app.connect_button.invoke()
+            wait(root, app.channel_controls)
+            app.editor_button.invoke()
+            editor = app.editor
+            wait(root, lambda: editor.link_value.cget("text").startswith("Owner InA"))
+            assert editor.filter_buttons[0].instate(("disabled",))
+            assert "linked" in editor.lock_reason.cget("text").lower()
+            editor.output_table.selection_set("11")
+            root.update()
+            assert editor.index == 11
+            assert "Owner Out2" in editor.link_value.cget("text")
+            assert editor.filter_buttons[1].instate(("disabled",))
+            editor.output_table.selection_set("4")
+            root.update()
+            assert editor.filter_buttons[0].instate(("!disabled",))
+            # Another controller forms a group after this snapshot.
+            peer.dsp.config_overrides[678] = pack("<H", 5)
+            peer.dsp.config_overrides[886] = pack("<H", 0)
+            editor.filter_buttons[0].invoke()
+            wait(root, lambda: app.status_code[0] == "crossover_linked")
+            assert "Members Out1, Out3" in editor.link_value.cget("text")
+            assert editor.filter_buttons[0].instate(("disabled",))
+            assert not peer.dsp.received_write
+        finally:
+            app.stopped.set()
+            wait(root, lambda: app.worker is None)
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
 def check_link_groups():
     usb = SimulatedUsb("DSP408 V0104")
     device = UsbDevice("/dev/hidraw99", "Simulated DSP", True)
@@ -709,9 +782,7 @@ def check_link_groups():
             set_classic_link_groups(usb.dsp)
             app.editor_button.invoke()
             editor = app.editor
-            assert editor.link_value.cget("text") == "Unknown"
-            editor.link_button.invoke()
-            wait(root, lambda: not app.change_pending)
+            wait(root, lambda: editor.link_value.cget("text").startswith("Owner"))
             assert editor.link_value.cget("text") == "Owner InA · Members InA, InD"
             for index, text in ((1, "Independent"), (3, "Owner InA · Members InA, InD"),
                                 (11, "Owner Out2 · Members Out2, Out8")):
@@ -724,7 +795,7 @@ def check_link_groups():
             assert editor.link_value.cget("text") == "Hauptkanal Out2 · Mitglieder Out2, Out8"
             usb.dsp.config_overrides[782] = pack("<H", 2)  # Leaves Out8 without an owner.
             editor.link_button.invoke()
-            wait(root, lambda: not app.change_pending)
+            wait(root, lambda: not editor.link_read_pending)
             assert editor.link_value.cget("text") == "Unbekannt"
             assert not usb.dsp.received_write
         finally:
@@ -735,6 +806,7 @@ def check_link_groups():
 
 
 def check_usb_channel_view():
+    check_linked_crossover()
     check_link_groups()
     collect()
     for firmware, phase, address, index, q in (

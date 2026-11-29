@@ -21,6 +21,7 @@ from .fir_generator import (
 from .gates import GateState, GateValues, decode_gate, encode_gate, gate_blocks, gate_indices
 from .links import Link, TcpLink, remaining
 from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limiter, limiter_blocks, limiter_indices
+from .mini import MiniPresetSlot, MiniSettings, channel_name as mini_name, decode_mini_settings
 from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_name, slot_count
 from .protocol import (
     ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
@@ -200,7 +201,10 @@ class DspSession:
             or (supports_compact_matrix(self.firmware) and (command, len(args)) in ((0x3A, 2), (0x41, 4)))
             or (self.compact_dynamics and (command, len(args)) in ((0x3E, 9), (0x30, 11), (0x3F, 9)))
         )
-        if self.meter_only and command not in (0x27, 0x40) and not compact_write:
+        mini_preset_read = self.firmware in MINI_FIRMWARE and self.link.usb and (
+            (command in (0x14, 0x22) and not args) or (command == 0x29 and len(args) == 1 and 0 <= args[0] < 30)
+        )
+        if self.meter_only and command not in (0x27, 0x40) and not (compact_write or mini_preset_read):
             raise DspError("read_only")
         expected = command if reply_command is None else reply_command
         attempts = 2 if retry and not self.link.usb and command in LAN_STARTUP_READS else 1
@@ -778,12 +782,31 @@ class DspSession:
         reply = self._query(0x29, (index,),
                             matches=lambda data: len(data) == 5 + PRESET_NAME_SIZE and data[4] == index,
                             retry=False)
-        return PresetSlot(number, flags[index] == 0xFF, reply[5:])
+        slot_type = MiniPresetSlot if self.firmware in MINI_FIRMWARE else PresetSlot
+        return slot_type(number, flags[index] == 0xFF, reply[5:])
 
     def _read_active_slot(self) -> int:
         self._discard_tcp_replies()
         count = slot_count(self.firmware)
         return self._query(0x14, matches=lambda data: len(data) == 5 and data[4] <= count, retry=False)[4]
+
+    def read_mini_settings(self) -> MiniSettings:
+        if self.firmware not in MINI_FIRMWARE or not self.link.usb:
+            raise DspError("read_only")
+        blocks = self._read_blocks(range(MINI_LAST_BLOCK + 1))
+        state = decode_mini_settings(b"".join(blocks.values()))
+        # Meter LIMIT indications use the compressor ratios from this same snapshot.
+        self._blocks.update(blocks)
+        return state
+
+    def read_mini_presets(self) -> PresetDirectory:
+        if self.firmware not in MINI_FIRMWARE or not self.link.usb:
+            raise DspError("read_only")
+        flags = self._read_preset_flags()
+        slots = tuple(self._read_preset_slot(i + 1, flags) for i in range(len(flags)))
+        slot = self._read_active_slot()
+        block = self._read_block(0)
+        return PresetDirectory(ActivePreset(slot, mini_name(block[2:16]).rstrip(" ")), (FACTORY_PRESET, *slots))
 
     def read_presets(self) -> PresetDirectory:
         self._check_channel(0)

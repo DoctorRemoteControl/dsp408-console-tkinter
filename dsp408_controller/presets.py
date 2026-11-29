@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .protocol import FIR_FIRMWARE, PRESET_NAME_SIZE, ActivePreset, DspError, decode_label
+from .protocol import FIR_FIRMWARE, MINI_FIRMWARE, PRESET_NAME_SIZE, ActivePreset, DspError, decode_label
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,8 @@ class PresetDirectory:
 
 
 def slot_count(firmware: str) -> int:
+    if firmware in MINI_FIRMWARE:
+        return 30
     return 19 if firmware == FIR_FIRMWARE else 20
 
 

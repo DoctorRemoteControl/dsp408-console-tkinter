@@ -16,13 +16,14 @@ from .fir_generator_ui import FirGeneratorEdit, FirGeneratorEditor
 from .gate_ui import GateEdit, GateEditor
 from .limiter_ui import LimiterEdit, LimiterEditor
 from .links import HidLink, TcpLink, UsbDevice, list_usb_devices
+from .mini_ui import MiniSettingsView
 from .preset_ui import PresetEditor, StoreEdit
 from .presets import PresetSlot
 from .protocol import (
     CHANNELS, CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_STEPS_PER_MS,
     FIR_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
     ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
-    crossover_frequency_word, decode_label, delay_word, encode_channel_name, gain_word,
+    crossover_frequency_word, crossover_location, decode_label, delay_word, encode_channel_name, gain_word,
     is_meter_only_firmware, meter_channel_indices, supports_compact_crossover, supports_compact_scalars, uses_classic_meters,
 )
 from .routing import supports_compact_matrix
@@ -73,6 +74,10 @@ TEXT = {
     "link_group_unknown": ("Unknown", "Unbekannt"),
     "link_group_independent": ("Independent", "Unverknüpft"),
     "link_group_members": ("Owner {owner} · Members {members}", "Hauptkanal {owner} · Mitglieder {members}"),
+    "output_crossovers": ("Output crossovers", "Ausgangsweichen"),
+    "lock_linked": ("Crossover locked for linked channels.", "Frequenzweiche für verknüpfte Kanäle gesperrt."),
+    "lock_unknown": ("Crossover locked until independent ownership is confirmed.",
+                     "Frequenzweiche gesperrt, bis der Kanal als unverknüpft bestätigt ist."),
     "channel_name": ("Channel name", "Kanalname"),
     "channel_name_hint": ("Up to 8 ASCII characters. Leave blank to clear.",
                           "Bis zu 8 ASCII-Zeichen. Zum Löschen leer lassen."),
@@ -198,6 +203,13 @@ TEXT = {
     "read_only": ("Read-only", "Lesemodus"),
     "meter_only": ("Live meters · read-only", "Live-Pegel · Lesemodus"),
     "meter_compact_controls": ("Live meters · channel controls", "Live-Pegel · Kanalsteuerung"),
+    "mini_settings": ("Mini USB settings", "Mini-USB-Einstellungen"),
+    "mini_channels": ("Channels", "Kanäle"),
+    "mini_output_bypass": ("Output bypass", "Ausgangs-Bypass"),
+    "mini_directory_name": ("Directory name", "Verzeichnisname"),
+    "mini_occupied": ("Occupied", "Belegt"),
+    "mini_settings_reading": ("Reading Mini settings …", "Mini-Einstellungen werden gelesen …"),
+    "mini_settings_loaded": ("Mini settings read.", "Mini-Einstellungen gelesen."),
     "mini_signal": ("Input signal", "Eingangssignal"),
     "mini_clip": ("Input CLIP", "Eingangs-CLIP"),
     "mini_indicator_on": ("on", "aktiv"),
@@ -376,6 +388,19 @@ class FirModeEdit:
     baseline: FirMode
 
 
+@dataclass(frozen=True)
+class ChannelDraft:
+    settings: Settings
+    delay: str
+    polarity: int
+    name_baseline: bytes | None
+    name: str
+    fir_baseline: FirMode | None
+    fir_index: int
+    pair: CrossoverPair | None
+    filters: tuple[tuple[str, str], ...]
+
+
 class ChannelEditor:
     def __init__(self, controller):
         self.controller = controller
@@ -462,6 +487,20 @@ class ChannelEditor:
         ttk.Label(panel, textvariable=controller.status, wraplength=460).grid(
             row=7, column=0, columnspan=3, sticky="w", pady=(10, 0),
         )
+        self.lock_reason = ttk.Label(self.link_panel, wraplength=420)
+        self.lock_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 0))
+        overview = ttk.Frame(panel, padding=(16, 0, 0, 0))
+        overview.grid(row=0, column=3, rowspan=9, sticky="nsew")
+        controller.label(overview, "output_crossovers").pack(anchor="w")
+        self.output_table = ttk.Treeview(overview, columns=("output", "high_pass", "low_pass"), show="headings",
+                                         selectmode="browse", height=8)
+        for key, width in (("output", 120), ("high_pass", 145), ("low_pass", 145)):
+            self.output_table.column(key, width=width, anchor="w")
+        self.output_table.pack(fill="x", pady=(4, 0))
+        self.output_table.bind("<<TreeviewSelect>>", self.select_output)
+        self.link_read_pending = False
+        self.link_read_generation = 0
+        self.drafts = {}
         self.read_only_label = controller.label(panel, "read_only", "Firmware.TLabel")
         self.read_only_label.grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.index = -1
@@ -482,8 +521,43 @@ class ChannelEditor:
         self.controller.labels.append((button, "apply"))
         return button
 
+    def select_output(self, _event):
+        rows = self.output_table.selection()
+        if not rows or self.channel.instate(("disabled",)):
+            return
+        index = int(rows[0])
+        if index != self.index and index in self.channel_indices:
+            self.channel.current(self.channel_indices.index(index))
+            self.render(force=True)
+
+    def render_outputs(self):
+        outputs = [i for i in self.channel_indices if i >= FIRST_OUTPUT]
+        available = any(crossover_location(self.controller.firmware.get(), i) is not None for i in outputs)
+        self.controller._show_cell(self.output_table.master, available)
+        if not available:
+            return
+        for index in outputs:
+            pair = self.controller.crossovers[index]
+            passes = ("—", "—") if pair is None else tuple(
+                f"{CROSSOVER_MODES[p.mode]} · {self.controller.format_number(p.frequency_hz, 2)} Hz" for p in pair
+            )
+            values = (self.controller.rows[index].label.get(), *passes)
+            if self.output_table.exists(str(index)):
+                self.output_table.item(str(index), values=values)
+            else:
+                self.output_table.insert("", "end", iid=str(index), values=values)
+        if self.index in outputs:
+            if self.output_table.selection() != (str(self.index),):
+                self.output_table.selection_set(str(self.index))
+        elif self.output_table.selection():
+            self.output_table.selection_remove(*self.output_table.selection())
+
     def change_language(self):
         self.window.title(self.controller.tr("channel_settings"))
+        for key in self.output_table["columns"]:
+            self.output_table.heading(key, text=self.controller.tr(key))
+        if self.index >= 0:
+            self.render_outputs()
         polarity = self.polarity.current()
         self.polarity.configure(values=tuple(self.controller.tr(key) for key in
                                              ("polarity_normal", "polarity_inverted")))
@@ -497,6 +571,8 @@ class ChannelEditor:
             if self.window.state() == "withdrawn":
                 self.channel.current(0)
                 self.render(force=True)
+                if self.controller.firmware.get() == CLASSIC_FIRMWARE:
+                    self.read_link_groups(automatic=True)
             self.window.deiconify()
             self.window.lift()
             self.channel.focus_set()
@@ -507,6 +583,10 @@ class ChannelEditor:
         self.settings = Settings(None, None)
         self.pair = None
         self.link_groups = ()
+        self.link_read_generation += 1
+        self.link_read_pending = False
+        self.drafts.clear()
+        self.output_table.delete(*self.output_table.get_children())
         self.load_name(None)
         self.load_fir_mode(None)
 
@@ -517,13 +597,25 @@ class ChannelEditor:
                 or (self.index < 0 and not force)):
             return
         index = self.channel_indices[selection]
-        force = force or index != self.index
+        switching = index != self.index
+        if switching and self.index >= 0:
+            self.drafts[self.index] = ChannelDraft(
+                self.settings, self.delay_var.get(), self.polarity.current(), self.name_baseline, self.name_var.get(),
+                self.fir_mode_baseline, self.fir_mode_select.current(), self.pair,
+                tuple((mode.get(), frequency.get()) for mode, frequency in zip(self.modes, self.frequencies)),
+            )
+        draft = self.drafts.get(index) if switching else None
+        force = force or switching
         self.index = index
         if force or changed == "name":
             records = controller.channel_name_records
             self.load_name(records[index] if records else None)
+            if draft and draft.name_baseline == self.name_baseline:
+                self.name_var.set(draft.name)
         if force or changed == "fir_mode":
             self.load_fir_mode(controller.fir_modes[index] if controller.fir_modes else None)
+            if draft and draft.fir_baseline == self.fir_mode_baseline and draft.fir_index >= 0:
+                self.fir_mode_select.current(draft.fir_index)
         settings = controller.settings[index]
         pair = controller.crossovers[index]
         if force or changed == "delay" or settings.delay_ms != self.settings.delay_ms:
@@ -533,9 +625,11 @@ class ChannelEditor:
                 # Keep the same sample when this decimal is sent back to the device.
                 rounded_up = ceil(raw * 1_000_000 / DELAY_STEPS_PER_MS) / 1_000_000
                 value = controller.format_number(rounded_up, 6).rstrip("0").rstrip(".,")
-            self.delay_var.set(value)
+            self.delay_var.set(draft.delay if draft and draft.settings.delay_ms == settings.delay_ms else value)
         if force or changed == "polarity" or settings.polarity_inverted != self.settings.polarity_inverted:
-            if settings.polarity_inverted is None:
+            if draft and draft.settings.polarity_inverted == settings.polarity_inverted and draft.polarity >= 0:
+                self.polarity.current(draft.polarity)
+            elif settings.polarity_inverted is None:
                 self.polarity.set("")
             else:
                 self.polarity.current(int(settings.polarity_inverted))
@@ -544,12 +638,15 @@ class ChannelEditor:
                 if (selected_pass is not None and p != selected_pass and status != "crossover_changed"
                         and pair is not None and self.pair is not None and pair[p] == self.pair[p]):
                     continue
-                mode.set("" if pair is None else CROSSOVER_MODES[pair[p].mode])
+                restore = draft and draft.pair and pair and draft.pair[p] == pair[p]
+                mode.set(draft.filters[p][0] if restore else "" if pair is None else CROSSOVER_MODES[pair[p].mode])
                 frequency.configure(state="normal")
                 frequency.delete(0, "end")
                 if pair is not None:
-                    frequency.insert(0, controller.format_number(pair[p].frequency_hz, 2))
+                    hz = draft.filters[p][1] if restore else controller.format_number(pair[p].frequency_hz, 2)
+                    frequency.insert(0, hz)
         self.settings, self.pair = settings, pair
+        self.render_outputs()
         if pair is None:
             self.filters.grid_remove()
         else:
@@ -575,8 +672,10 @@ class ChannelEditor:
         polarity = editable and self.settings.polarity_inverted is not None
         self.polarity.configure(state="readonly" if polarity else "disabled")
         self.polarity_button.configure(state="normal" if polarity else "disabled")
+        group = self.link_groups[self.index] if self.index >= 0 and self.link_groups else None
+        independent = firmware != CLASSIC_FIRMWARE or (group is not None and group.members == (self.index,))
         for index, (mode, frequency, button) in enumerate(zip(self.modes, self.frequencies, self.filter_buttons)):
-            can_write = crossover_editable and self.pair is not None and self.pair[index].writable
+            can_write = crossover_editable and independent and self.pair is not None and self.pair[index].writable
             mode.configure(state="readonly" if can_write else "disabled")
             frequency.configure(state="normal" if can_write else "readonly" if read_only else "disabled")
             button.configure(state="normal" if can_write else "disabled")
@@ -595,16 +694,26 @@ class ChannelEditor:
         else:
             self.read_only_label.grid_remove()
 
-    def read_link_groups(self):
-        if self.link_button.instate(("!disabled",)):
-            self.link_groups = ()
-            self.controller.queue_edit((0, "link_group_read", None))
+    def read_link_groups(self, *, automatic=False):
+        if not automatic and self.link_button.instate(("disabled",)):
+            return
+        self.link_read_generation += 1
+        self.link_groups = ()
+        self.link_read_pending = True
+        request = (self.link_read_generation, "link_group_read", automatic)
+        if automatic:
+            self.update_controls()
+            self.controller.commands.put(request)
+        else:
+            self.controller.queue_edit(request)
 
     def update_link_controls(self):
         controller = self.controller
         visible = self.index >= 0 and controller.firmware.get() == CLASSIC_FIRMWARE
         controller._show_cell(self.link_panel, visible)
-        self.link_button.configure(state="normal" if visible and controller.can_request_settings() else "disabled")
+        self.link_button.configure(
+            state="normal" if visible and controller.can_request_settings() and not self.link_read_pending else "disabled",
+        )
         group = self.link_groups[self.index] if visible and self.link_groups else None
         if group is None:
             text = controller.tr("link_group_unknown")
@@ -614,7 +723,12 @@ class ChannelEditor:
             text = controller.tr("link_group_members").format(
                 owner=CHANNELS[group.owner], members=", ".join(CHANNELS[member] for member in group.members),
             )
-        self.link_value.configure(text=text)
+        self.link_value.configure(text=controller.tr("link_group_reading") if self.link_read_pending else text)
+        locked = visible and controller.firmware.get() == CLASSIC_FIRMWARE and controller.mode.get() == "LAN" and (
+            group is None or len(group.members) != 1
+        )
+        self.lock_reason.configure(text=controller.tr("lock_unknown" if group is None else "lock_linked") if locked else "")
+        controller._show_cell(self.lock_reason, locked)
 
     def load_name(self, raw: bytes | None):
         self.name_baseline = raw
@@ -712,7 +826,7 @@ class ChannelEditor:
 
 Parameter = Literal[
     "gain", "mute", "delay", "polarity", "name", "fir_mode", "crossover", "link_group_read", "peq_read", "peq_write",
-    "matrix_read", "matrix_write", "preset_read", "preset_recall", "preset_store",
+    "mini_settings_read", "mini_preset_read", "matrix_read", "matrix_write", "preset_read", "preset_recall", "preset_store",
     "gate_read", "gate_write", "compressor_read", "compressor_write", "limiter_read", "limiter_write",
     "fir_generator_read", "fir_generator_write", "fir_export", "test_tone_read", "test_tone_write",
 ]
@@ -745,6 +859,12 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                     continue
                 if stopped.is_set():
                     break
+                if parameter == "mini_settings_read":
+                    events.put(("mini_settings", session.read_mini_settings()))
+                    continue
+                if parameter == "mini_preset_read":
+                    events.put(("mini_directory", session.read_mini_presets()))
+                    continue
                 if parameter == "preset_read":
                     events.put(("preset_directory", session.read_presets()))
                     continue
@@ -767,7 +887,7 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                     events.put(("fir_mode_changed", (index, status, session.fir_modes, session.settings, session.crossovers)))
                     continue
                 if parameter == "link_group_read":
-                    events.put(("link_groups_loaded", session.read_link_groups()))
+                    events.put(("link_groups_loaded", (index, session.read_link_groups(), value)))
                     continue
                 if parameter == "peq_read":
                     events.put(("peq_loaded", (index, session.read_peq(index))))
@@ -861,6 +981,8 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                     if exc.code not in ("crossover_changed", "crossover_linked", "scalar_changed", "scalar_linked", "unknown_setting"):
                         raise
                     status = exc.code
+                if status == "crossover_linked" and session.firmware == CLASSIC_FIRMWARE:
+                    events.put(("crossover_links", session.read_link_groups()))
                 crossover_pass = value.selected_pass if isinstance(value, CrossoverEdit) else None
                 events.put(("changed", (index, parameter, crossover_pass, status,
                                         session.settings, session.crossovers)))
@@ -995,6 +1117,10 @@ class ControllerWindow:
         status_label.grid(row=1, column=0, columnspan=6, sticky="w", pady=(4, 0))
         self.mode_note = ttk.Label(footer)
         self.mode_note.grid(row=1, column=7, sticky="e", pady=(4, 0))
+        self.mini_settings = MiniSettingsView(self)
+        self.mini_button = ttk.Button(footer, command=self.mini_settings.show)
+        self.mini_button.grid(row=0, column=1, sticky="e")
+        self.labels.append((self.mini_button, "mini_settings"))
         self.editor = ChannelEditor(self)
         self.editor_button = self.icon_button(footer, "channel_settings", self.editor.show)
         self.editor_button.grid(row=0, column=2, padx=(8, 0), sticky="e")
@@ -1117,6 +1243,7 @@ class ControllerWindow:
         self.language = int(self.language_choice.get() == "Deutsch")
         for widget, key in self.labels:
             widget.configure(text=self.tr(key))
+        self.mini_settings.change_language()
         self.editor.change_language()
         self.equalizer.change_language()
         self.routing.change_language()
@@ -1212,6 +1339,11 @@ class ControllerWindow:
             row.gain_entry.configure(state=gain_state)
             row.apply_button.configure(state=gain_state)
             row.mute_button.configure(state="normal" if settings.muted is not None else "disabled")
+        self._show_cell(self.mini_button, self.mini_settings.available())
+        self.mini_button.configure(state="normal" if self.mini_settings.can_read() else "disabled")
+        if not self.mini_settings.available():
+            self.mini_settings.hide()
+        self.mini_settings.update_controls()
         if self.channel_editor_available():
             self.editor_button.grid()
         else:
@@ -1389,7 +1521,9 @@ class ControllerWindow:
 
     def queue_edit(self, edit: Edit):
         self.change_pending = True
-        if edit[1] == "preset_read":
+        if edit[1] == "mini_settings_read":
+            self.set_status("mini_settings_reading")
+        elif edit[1] in ("preset_read", "mini_preset_read"):
             self.set_status("preset_reading")
         elif edit[1] == "preset_recall":
             self.set_status("preset_loading", edit[2].label)
@@ -1423,7 +1557,7 @@ class ControllerWindow:
             if self.status_code[0] in (
                 "peq_reading", "matrix_reading", "preset_reading", "gate_reading", "compressor_reading", "limiter_reading",
                 "fir_generator_reading", "fir_export_reading", "fir_export_choose_file", "test_tone_reading",
-                "link_group_reading",
+                "link_group_reading", "mini_settings_reading",
             ):
                 self.change_pending = False
             self.stopped.set()
@@ -1488,6 +1622,24 @@ class ControllerWindow:
                             self.reset_gain_input(index)
                         self.render_channels()
                         self.update_controls()
+                    elif kind in ("mini_settings", "mini_directory"):
+                        self.change_pending = False
+                        view = self.mini_settings
+                        if kind == "mini_settings":
+                            for i, name in enumerate(data.names):
+                                self.rows[i].label.set(f"{CHANNELS[i]} · {name}" if name else CHANNELS[i])
+                        else:
+                            self.active_preset = data.active
+                            self.render_active_preset()
+                        self.set_status("mini_settings_loaded" if kind == "mini_settings" else "preset_loaded")
+                        if view.window.state() != "withdrawn":
+                            if kind == "mini_settings":
+                                view.state = data
+                            else:
+                                view.directory = data
+                            view.render()
+                            view.read_if_missing()
+                        self.update_controls()
                     elif kind == "name_changed":
                         index, status, records, self.settings, self.crossovers = data
                         self.change_pending = False
@@ -1516,10 +1668,17 @@ class ControllerWindow:
                                            selected_pass=selected_pass if changed else None, status=status)
                         self.update_controls()
                     elif kind == "link_groups_loaded":
-                        self.change_pending = False
+                        generation, groups, automatic = data
+                        if not automatic:
+                            self.change_pending = False
+                            self.set_status("link_group_loaded")
+                        if self.editor.index >= 0 and generation == self.editor.link_read_generation:
+                            self.editor.link_read_pending = False
+                            self.editor.link_groups = groups
+                        self.update_controls()
+                    elif kind == "crossover_links":
                         if self.editor.index >= 0:
                             self.editor.link_groups = data
-                        self.set_status("link_group_loaded")
                         self.update_controls()
                     elif kind == "peq_loaded":
                         index, bands = data
