@@ -31,6 +31,20 @@ class BrowserHostTests(unittest.TestCase):
         self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})
         self.assertEqual(self.host.read("presets-json", {})["slots"][1]["name"], "Bühne €")
 
+    def test_meter_poll_observes_settings_changes_from_a_second_tab(self):
+        self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})
+        status = self.host.read("status", {})
+        self.assertEqual(self.host.read("meters", {})["settings_version"], status["settings_version"])
+        changed = self.host.write(
+            "mute", {"channel": "Out1", "value": "on", "settings_version": status["settings_version"]}
+        )
+        self.assertEqual(self.host.read("meters", {})["settings_version"], changed["settings_version"])
+        self.assertNotEqual(changed["settings_version"], status["settings_version"])
+        directory = self.host.read("presets-json", {})
+        self.host.write("simulation-recall", {"slot": "F00", "revision": str(directory["simulation_revision"])})
+        self.assertNotEqual(self.host.read("meters", {})["settings_version"], changed["settings_version"])
+        self.assertFalse(self.host.read("status", {})["channels"][4]["muted"])
+
     def test_real_session_status_scoped_readback_and_stale_draft(self):
         with LoopbackDsp("FIR408 V0113P") as peer:
             address, port = peer.server_address

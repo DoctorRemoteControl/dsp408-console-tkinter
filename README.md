@@ -49,10 +49,9 @@ grace period. **Quit application** also stops the local service.
 Use one active controller session per DSP.
 
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux. The meter
-view shows four inputs and four outputs. Open **Mini USB settings** to read
-channel settings and the preset directory, or **Channel links** to make a
-group change that the app verifies by reading it back. To try preset recall and
-store offline, disconnect and open **Mini preset simulation**.
+view shows four inputs and four outputs. Open **Diagnostics** for **Mini
+settings**, **Presets** and **Channel links**. To try preset recall and store
+offline, disconnect and select **Simulator** under **Device connection**.
 [Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
 ## Firmware support
@@ -122,27 +121,23 @@ open the meter view over USB. The view displays four inputs and
 four outputs, a shared input signal and CLIP status, and the editor's
 compressor/limiter indicator for each output. The two shared input statuses
 are read independently. The output indicators use the ratio bytes captured
-at connection time. Reconnecting or reading **Mini USB settings** refreshes
+at connection time. Reconnecting or reading **Mini settings** refreshes
 the stored ratios.
 
-**Mini USB settings** reads all ten configuration blocks when opened. Its
-tabs show the eight channel names, gains, mute and polarity, output delays,
-channel link groups, the four-by-four routing matrix, both crossovers on
-every output, seven output PEQ bands with separate band and output bypass,
-four input gates, four output compressors and the stored test tone. The
-matrix displays a connection state for each input and output. Filter and
-dynamics fields outside the editor range show their raw codes. Select
-**Presets** for a read-only view of the active slot and live configuration
-name, the factory slot F00 and all 30 user directory entries. Each directory
-name appears beside its occupancy, including names returned by empty slots.
-**Refresh** rereads the directory on the Presets tab and the configuration
-on all other tabs.
+In **Diagnostics → Mini settings**, select a topic and choose **Read settings**.
+Python reads the ten configuration blocks for channel names, gains, mute and
+polarity, output delays, channel groups, the four-by-four routing matrix,
+both output crossovers, seven PEQ bands per output with band and global
+bypass, input gates and output compressors. **Test tone** reads the source
+and stored sine frequency. **Presets → Read preset list** reads the active
+slot, live name and all 30 user slots with their reported names and occupancy.
 
 ## Mini preset simulation
 
 Mini preset recall and store are available only in the offline simulator.
 While disconnected, choose **Simulator** under **Device connection**, select a firmware
-identity and connect. The active slot and live name appear above the directory. F00
+identity and connect. In **Diagnostics → Presets**, select **Read preset list**.
+The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
 Select an occupied slot to load it, or select any user slot to save. For an occupied destination,
 confirm the displayed slot and previous name. The original editors use the Windows
@@ -240,7 +235,8 @@ Any rows already written remain on the DSP.
 ### Equalizer, routing and dynamics
 
 Open **Parametric EQ** to load the selected channel's eight input or nine
-output bands. Over USB the values are read-only. Over LAN, select a band
+output bands. FIR408 V0113P supports checked USB edits on independent channels. Other USB
+profiles show the supported EQ reads. Over LAN, select a band
 to set its frequency, Q, gain, filter type and bypass. The app rereads the
 band before saving so an external change can be reviewed. It then checks the
 complete band record and its bypass bit after the DSP acknowledges the write.
@@ -323,9 +319,9 @@ checks the stored record before writing and verifies all eight bytes
 after the DSP acknowledgment. The generator and the FIR/IIR selector are
 independent. USB and external filters are read-only.
 
-**Export FIR coefficients** reads the first 512 reported values for InA,
-InB or Out8 on FIR408 V0113P over LAN. The save dialog opens after all
-40 replies pass validation. The UTF-8 file contains one decimal per line,
+**Diagnostics → FIR coefficients** reads the first 512 reported values for
+InA, InB or Out8 on FIR408 V0113P over LAN. After all 40 replies pass
+validation, choose **Download FIR file** or **Download JSON**. The UTF-8 file contains one decimal per line,
 with enough precision to recover each original Float32 value. Longer
 filters are represented by their first 512 coefficients.
 
@@ -342,6 +338,18 @@ and output crossovers in **Channel settings**, and filter parameters in
 **Parametric EQ**. USB edits require an independent channel with valid
 link settings. The app waits for the DSP acknowledgement and reads the
 affected settings back. Use LAN for presets, routing and dynamics edits.
+
+## Updating the shared screens
+
+The wheel bundles a pinned copy of `dsp408-console-ui/web` under
+`dsp408_controller/web`. Edit shared screens and messages in the standalone
+UI project. From this Python checkout, use the exporter to update or verify
+the bundle. The Python host adapter stays beside the imported files.
+
+```sh
+python3 ../dsp408-console-ui/tools/export_console.py dsp408_controller/web --ref COMMIT
+python3 ../dsp408-console-ui/tools/export_console.py dsp408_controller/web --ref COMMIT --check
+```
 
 ## Verify
 

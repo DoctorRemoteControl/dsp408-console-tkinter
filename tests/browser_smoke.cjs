@@ -15,6 +15,7 @@ from threading import Event
 from struct import pack
 import sys
 from tests.test_session import LoopbackDsp, LoopbackHandler, set_unlinked_fir_crossovers
+from tests.test_link_group_edits import editing_peer
 handle = LoopbackHandler.handle
 def record_connection(self):
     try:
@@ -22,11 +23,11 @@ def record_connection(self):
     finally:
         Path(sys.argv[1]).touch()
 LoopbackHandler.handle = record_connection
-with LoopbackDsp("FIR408 V0113P") as server:
+with LoopbackDsp("FIR408 V0113P") as server, editing_peer("DSP204 V0104") as compact:
     set_unlinked_fir_crossovers(server.dsp)
     for i in range(9):
         server.dsp.config_overrides[1360 + 6*i] = pack("<HHBB", 120, 50 + 20*i, 35, 0)
-    print(server.server_address[1], flush=True)
+    print(server.server_address[1], compact.server_address[1], flush=True)
     Event().wait()
 `;
 
@@ -63,7 +64,8 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   await page.goto(url + "&lang=en");
   const form = page.locator(".host-fields");
   await form.locator("input").nth(0).fill("127.0.0.1");
-  await form.locator("input").nth(1).fill(await peerPort);
+  const [firPort, compactPort] = (await peerPort).split(" ");
+  await form.locator("input").nth(1).fill(firPort);
   await page.locator("#host-connect").click();
   await page.waitForFunction(() => document.querySelectorAll(".channel-led").length === 12);
   await page.locator("#nav-channel").click();
@@ -86,12 +88,45 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   }
   assert(await fs.stat(marker));
   const last = await ctx.newPage();
-  await last.goto(url);
+  await last.goto(url + "&lang=en");
   await last.locator("#host-connect").waitFor();
   assert.equal(await last.locator(".channel-led").count(), 0);
+  await last.locator(".host-fields input").nth(0).fill("127.0.0.1");
+  await last.locator(".host-fields input").nth(1).fill(compactPort);
+  await last.locator("#host-connect").click();
+  await last.waitForFunction(() => document.querySelectorAll(".channel-led").length === 6);
+  const compactOut = last.locator('.channel[data-channel=Out4]');
+  await compactOut.locator(".mute").click();
+  await compactOut.locator('[data-state="success"]').waitFor({ timeout: 3000 });
+  assert.equal(await compactOut.locator(".mute").getAttribute("aria-pressed"), "true");
+  await last.locator("#host-connection summary").click();
+  await last.locator("#host-disconnect").click();
   await last.locator(".host-fields select").first().selectOption("simulation");
   await last.locator("#host-connect").click();
   await last.waitForFunction(() => document.querySelectorAll(".channel-led").length === 8);
+  const mute = last.locator('.channel[data-channel=Out1] .mute');
+  await mute.click();
+  await last.waitForFunction(() => document.querySelector('.channel[data-channel=Out1] .mute')?.getAttribute("aria-pressed") === "true");
+  last.on("dialog", dialog => dialog.accept());
+  await last.locator("#nav-diagnostics").click();
+  const panel = last.locator("#presets-panel");
+  await panel.getByRole("button", {name:"Read preset list"}).click();
+  const slot = last.locator("#mini-preset-slot");
+  await slot.selectOption("U02");
+  await last.locator("#mini-preset-name").fill("München €");
+  await panel.getByRole("button", {name:"Save preset"}).click();
+  await panel.getByText(/Saved in simulator.*U02/).waitFor();
+  for (const selected of ["F00", "U02"]) {
+    await slot.selectOption(selected);
+    await panel.getByRole("button", {name:"Load preset"}).click();
+    await panel.getByText(new RegExp("Loaded in simulator.*" + selected)).waitFor();
+    const muted = await last.evaluate(async () => {
+      const host = await (await import("/console-adapter.js")).createHost();
+      const state = await host.request("channel-status");
+      return state.channels.find(row => row.id === "Out1").muted;
+    });
+    assert.equal(muted, selected === "U02");
+  }
   const witness = await ctx.newPage();
   await witness.goto(url);
   await witness.waitForFunction(() => document.querySelectorAll(".channel-led").length === 8);

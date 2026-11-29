@@ -205,6 +205,10 @@ class BrowserHost:
             )
         elif op == "meters":
             result = self._meters()
+            # A recall or verified link edit invalidates status across all tabs.
+            # The next status read establishes the revision of the new snapshot.
+            status = self.snapshots.get("status")
+            result["settings_version"] = status[0] if status else str(self.sequence + 1)
         elif op in ("status", "channel-status"):
             mini = self._mini() if fw in MINI_FIRMWARE else None
             result = self._channel_status(mini)
@@ -404,7 +408,7 @@ class BrowserHost:
         self.plans.remove(s.link_edit_endpoint)
         self.preview = None
         self.snapshots.clear()
-        return dict(ok=True)
+        return dict(ok=True, outcome="verified") if op == "link-edit-apply" else dict(ok=True)
 
     def write(self, op, body):
         inputs, _, _, channels, actions = self._features()
@@ -437,6 +441,7 @@ class BrowserHost:
             row = next(r for r in current["channels"] if r["id"] == c)
             return dict(
                 ok=True,
+                outcome="verified",
                 settings_version=current["settings_version"],
                 readback={"id": c, data.SCALARS[op]: row[data.SCALARS[op]]},
             )
@@ -446,7 +451,9 @@ class BrowserHost:
                 s.set_test_tone(data.SOURCES.index(v)) if op.endswith("source") else s.set_test_tone(3, int(v))
             )
             current = self._record("test-tone", tone, data.tone_row(self.firmware, tone))
-            return dict(ok=True, readback=current, settings_version=current["settings_version"])
+            return dict(
+                ok=True, outcome="verified", readback=current, settings_version=current["settings_version"]
+            )
         if op in ("preset-store", "preset-recall"):
             directory = self._baseline("presets-json", body)
             slot = self._slot(directory.slots, v)
@@ -458,7 +465,7 @@ class BrowserHost:
                 else s.store_preset(slot, body["arg1"], overwrite=slot.occupied)
             )
             self.snapshots.clear()
-            return dict(ok=True)
+            return dict(ok=True, outcome="verified")
         key = {
             "peq": ("peq-json", c),
             "fir-mode": ("fir-mode-json", c),
@@ -473,7 +480,7 @@ class BrowserHost:
         }[op]
         baseline = self._baseline(key, body)
         args = [body.get(f"arg{i}") for i in range(1, 7)]
-        result = dict(ok=True)
+        result = dict(ok=True, outcome="verified")
         if op == "peq":
             band = int(v) - 1
             if not 0 <= band < len(baseline):
@@ -537,4 +544,4 @@ class BrowserHost:
             sim.recall(slot.number)
         self.sim_versions[self.firmware] += 1
         self.snapshots.clear()
-        return dict(ok=True, simulation_revision=version + 1)
+        return dict(ok=True, outcome="verified", simulation_revision=version + 1)
