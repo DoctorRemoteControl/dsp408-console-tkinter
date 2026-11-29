@@ -1,14 +1,38 @@
 import tempfile
 import unittest
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 from struct import pack
 from unittest.mock import patch
 
+from dsp408_controller.equalizer import PeqValues
 from dsp408_controller.links import HidLink, USB_DESCRIPTOR, list_usb_devices
 from dsp408_controller.protocol import DspError, decode_frame, encode_frame
 from dsp408_controller.session import DspSession
-from tests.test_session import SimulatedDsp
+from tests.test_session import FIR_OUTPUT_LINKS, SimulatedDsp, set_classic_link_bank, set_unlinked_fir_crossovers
+
+
+@contextmanager
+def fir_hid_session(dsp):
+    replies = deque()
+
+    def write(_fd, report):
+        request = decode_frame(report[1:report[5] + 9])
+        reply = dsp.respond(request)
+        if reply is not None:
+            replies.append(encode_frame(reply))
+        return len(report)
+
+    def read(*_args):
+        if not replies:
+            raise TimeoutError
+        return replies.popleft()
+
+    with patch("dsp408_controller.links.wait_hid"), \
+         patch("dsp408_controller.links.os.write", side_effect=write), \
+         patch("dsp408_controller.links.os.read", side_effect=read):
+        yield DspSession(HidLink(17))
 
 
 class UsbTests(unittest.TestCase):
@@ -75,30 +99,9 @@ class UsbTests(unittest.TestCase):
         for fault in ("normal", "mismatch", "no-ack", "no-readback"):
             with self.subTest(fault=fault):
                 dsp = SimulatedDsp("FIR408 V0113P", write_result=fault)
-                replies = deque()
-
-                def write(_fd, report):
-                    request = decode_frame(report[1:report[5] + 9])
-                    reply = dsp.respond(request)
-                    if reply is not None:
-                        replies.append(encode_frame(reply))
-                    return len(report)
-
-                def read(*_args):
-                    if not replies:
-                        raise TimeoutError
-                    return replies.popleft()
-
-                with patch("dsp408_controller.links.wait_hid"), \
-                     patch("dsp408_controller.links.os.write", side_effect=write), \
-                     patch("dsp408_controller.links.os.read", side_effect=read):
-                    session = DspSession(HidLink(17))
+                set_unlinked_fir_crossovers(dsp)
+                with fir_hid_session(dsp) as session:
                     dsp.requests.clear()
-                    with self.assertRaisesRegex(DspError, "read_only"):
-                        session.set_gain(10, -4.5)
-                    with self.assertRaisesRegex(DspError, "read_only"):
-                        session.set_mute(11, False)
-                    self.assertEqual(dsp.requests, [])
                     if fault == "no-ack":
                         with self.assertRaisesRegex(DspError, "write_unacknowledged"):
                             session.set_gain(11, -4.5)
@@ -111,7 +114,45 @@ class UsbTests(unittest.TestCase):
                     expected = [(0x34, (11, 235, 0))]
                     if fault != "no-ack":
                         expected.append((0x27, (28,)))
-                    self.assertEqual(dsp.requests, expected)
+                    writes = [request for request in dsp.requests if request[0] == 0x34]
+                    self.assertEqual(writes, expected[:1])
+                    start = dsp.requests.index(expected[0])
+                    self.assertEqual(dsp.requests[start:start + len(expected)], expected)
+
+    def test_fir_usb_channel_edits_read_back_the_dsp_values(self):
+        dsp = SimulatedDsp("FIR408 V0113P")
+        set_unlinked_fir_crossovers(dsp)
+        set_classic_link_bank(dsp, (152, 290, 428, 566), (1, 2, 4, 8))
+        dsp.config_overrides[1344] = pack("<HHBBBB", 100, 214, 0, 13, 24, 36)
+        with fir_hid_session(dsp) as session:
+            self.assertTrue(session.set_mute(11, False))
+            self.assertFalse(session.settings[11].muted)
+            self.assertTrue(session.set_polarity(0, True))
+            self.assertTrue(session.settings[0].polarity_inverted)
+            self.assertTrue(session.set_delay(0, 1.0))
+            self.assertEqual(session.settings[0].delay_ms, 1.0)
+            before = session.crossovers[11]
+            self.assertTrue(session.set_crossover(11, 0, 1000, 10, before))
+            self.assertEqual(session.crossovers[11][1], before[1])
+            self.assertTrue(session.set_crossover(11, 1, 20160, 20, session.crossovers[11]))
+            band = session.read_peq(11)[0]
+            status, readback = session.set_peq(11, 0, PeqValues(1000, -2, band.q, "peak", True), band)
+            self.assertEqual(status, "verified")
+            self.assertEqual(readback.gain_db, -2)
+            self.assertTrue(readback.bypassed)
+            with self.assertRaisesRegex(DspError, "read_only"):
+                session.set_fir_mode(11, "fir", "iir")
+
+    def test_fir_usb_rejects_linked_channels_before_sending_a_write(self):
+        dsp = SimulatedDsp("FIR408 V0113P")
+        set_classic_link_bank(dsp, FIR_OUTPUT_LINKS, (1, 2, 4, 8, 16, 32, 192, 0))
+        with fir_hid_session(dsp) as session:
+            with self.assertRaisesRegex(DspError, "scalar_linked"):
+                session.set_gain(11, -4.5)
+            band = session.read_peq(11)[0]
+            with self.assertRaisesRegex(DspError, "peq_linked"):
+                session.set_peq(11, 0, PeqValues(1000, -2, band.q, "peak", True), band)
+        self.assertFalse(dsp.received_write)
 
     def test_usb_rejects_regular_file_before_ioctl_can_validate_it(self):
         import fcntl

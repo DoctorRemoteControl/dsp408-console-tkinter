@@ -55,7 +55,7 @@ store offline, disconnect and open **Mini preset simulation**.
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
 | DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and read-only settings, including crossovers, channel links and test tone |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, settings reads including output crossovers and channel links, and verified Out8 gain edits |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, settings and link readback, and verified edits for gain, mute, polarity, delay, output crossovers and PEQ on independent channels |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone |
@@ -325,9 +325,11 @@ channel on DSP204, DSP206 and DSP408 V0104/V0104P, and on FIR408 V0113P
 outputs. USB reads the configuration blocks needed for the displayed
 settings and uses the device's physical channel IDs.
 
-On FIR408 V0113P, the Out8 row lets you set gain over USB. The app waits
-for the DSP acknowledgement and reads the stored gain back. For other
-FIR408 settings edits, connect over LAN.
+On FIR408 V0113P, set gain and mute in the meter view, polarity, delay
+and output crossovers in **Channel settings**, and filter parameters in
+**Parametric EQ**. USB edits require an independent channel with valid
+link settings. The app waits for the DSP acknowledgement and reads the
+affected settings back. Use LAN for presets, routing and dynamics edits.
 
 ## Verify
 
@@ -362,7 +364,9 @@ Mini and Mini Pro settings were compared with 32 archived configuration dumps
 from the emulated original firmware. Directory and live names were checked
 against four preset fixtures covering all 31 active slot numbers on both models.
 Physical LAN reads were tested on a DSP408 V0104.
-Physical write and USB session tests are pending.
+On FIR408 V0113P, a reversible Linux USB bench test on Out8 verified gain,
+mute, polarity, delay, both crossover modes and a PEQ filter type change.
+All 32 configuration blocks matched the starting snapshot after restoration.
 
 The firmware layouts, meter calculations and Linux USB checks follow the
 OpenWrt controller. [DSP408 on OpenWrt](https://github.com/DoctorRemoteControl/DSP408-on-OpenWrt)

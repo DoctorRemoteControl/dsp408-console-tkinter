@@ -201,7 +201,7 @@ class EqualizerEditor:
         ready = self.index >= 0 and controller.can_request_peq()
         self.channel.configure(state="readonly" if ready else "disabled")
         self.refresh.configure(state="normal" if ready else "disabled")
-        if controller.mode.get() == "USB":
+        if controller.mode.get() == "USB" and not controller.fir_usb_editing():
             self.form.grid_remove()
             self.read_only.grid()
         else:

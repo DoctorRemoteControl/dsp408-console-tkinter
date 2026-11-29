@@ -10,7 +10,7 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from dsp408_controller.links import HidLink, UsbDevice
-from dsp408_controller.protocol import CHANNELS, FIR_FIRMWARE, FIR_USB_GAIN_CHANNEL
+from dsp408_controller.protocol import CHANNELS, FIR_FIRMWARE
 from dsp408_controller.ui import ControllerWindow
 from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, words as dynamics_words
 from tests.test_compact_meters import set_unlinked_crossovers
@@ -995,9 +995,16 @@ class SimulatedHidLink(SimulatedUsb, HidLink):
 
 def check_usb_profile(firmware, phase, address, index, q):
     usb = SimulatedHidLink(firmware)
+    fir = firmware == FIR_FIRMWARE
     limiter_address, limiter_record = (658, pack("<5H", 15, 49, 499, 2, 167)) if q else (664, pack("<4H", 49, 499, 2, 167))
     usb.dsp.config_overrides = {phase: pack("<HH", 1, 96), address: pack("<HHBB", 170, 300, 10, 20) + q,
                                 limiter_address: limiter_record}
+    if fir:
+        set_unlinked_fir_crossovers(usb.dsp)
+        for link, word in ((152, 1), (290, 2), (428, 4), (566, 8)):
+            usb.dsp.config_overrides[link] = pack("<H", word)
+        usb.dsp.config_overrides[284] = pack("<H", 401)  # Out of range gain on InB.
+        usb.dsp.config_overrides[80] = pack("<HHBB", 120, 170, 35, 3)
     device = UsbDevice("/dev/hidraw99", "Simulated DSP", True)
     with patch("dsp408_controller.ui.list_usb_devices", return_value=[device]), \
          patch("dsp408_controller.ui.HidLink.open", return_value=nullcontext(usb)):
@@ -1010,15 +1017,18 @@ def check_usb_profile(firmware, phase, address, index, q):
             wait(root, app.channel_controls)
             assert app.presets_button.winfo_manager() == ""
             assert app.firmware.get() == firmware
+            assert app.mode_box.instate(("disabled",))
+            assert app.usb_box.instate(("disabled",))
             editable = [i for i, row in enumerate(app.rows) if row.apply_button.instate(("!disabled",))]
-            assert editable == ([FIR_USB_GAIN_CHANNEL] if firmware == FIR_FIRMWARE else [])
-            assert all(row.mute_button.instate(("disabled",)) for row in app.rows)
-            if editable:
-                out8 = app.rows[FIR_USB_GAIN_CHANNEL]
+            assert editable == ([0, *range(2, 12)] if fir else [])
+            assert all(row.mute_button.instate(("!disabled",)) == fir for row in app.rows)
+            if fir:
+                out8 = app.rows[11]
                 out8.gain_input.set("-4.5")
                 out8.apply_button.invoke()
-                wait(root, lambda: app.status_code[0] == "change_confirmed")
-                assert app.settings[FIR_USB_GAIN_CHANNEL].gain_db == -4.5
+                wait(root, lambda: app.status_code[0] == "change_confirmed" and app.settings[11].gain_db == -4.5)
+                out8.mute_button.invoke()
+                wait(root, lambda: app.status_code[0] == "change_confirmed" and app.settings[11].muted is False)
             if firmware == "DSP408 V0104":
                 usb.dsp.config_overrides[1436] = pack("<HH", 3, 2)
                 assert app.test_tone_button.winfo_manager() == "grid"
@@ -1044,13 +1054,25 @@ def check_usb_profile(firmware, phase, address, index, q):
             app.editor_button.invoke()
             editor = app.editor
             assert editor.channel.instate(("readonly",))
-            assert editor.read_only_label.cget("text") == "Read-only"
+            if fir:
+                wait(root, lambda: not editor.link_read_pending)
+                assert not editor.read_only_label.winfo_manager()
+                assert editor.delay_button.winfo_manager() == "grid"
+                assert editor.polarity_button.winfo_manager() == "grid"
+                editor.delay_var.set("2")
+                editor.delay_button.invoke()
+                wait(root, lambda: app.status_code[0] == "change_confirmed" and app.settings[0].delay_ms == 2)
+                editor.polarity.current(0)
+                editor.polarity_button.invoke()
+                wait(root, lambda: app.status_code[0] == "change_confirmed" and app.settings[0].polarity_inverted is False)
+            else:
+                assert editor.read_only_label.winfo_manager() == "grid"
             editor.channel.current(index)
             editor.channel.event_generate("<<ComboboxSelected>>")
             root.update()
             assert editor.modes[0].get() == "LR24"
             assert editor.frequencies[0].get() == "1000.00"
-            assert editor.frequencies[0].instate(("readonly",))
+            assert editor.frequencies[0].instate(("readonly",)) != fir
             assert editor.modes[1].get() == "LR48"
             assert editor.name_panel.winfo_manager() == ""
             if firmware.startswith("FIR"):
@@ -1059,9 +1081,24 @@ def check_usb_profile(firmware, phase, address, index, q):
             else:
                 assert editor.fir_mode_panel.winfo_manager() == ""
             assert editor.fir_mode_button.winfo_manager() == ""
-            for button in (editor.delay_button, editor.polarity_button, *editor.filter_buttons):
-                assert button.winfo_manager() == ""
-                assert button.instate(("disabled",))
+            if fir:
+                for selected, mode in enumerate((15, 14)):
+                    assert editor.filter_buttons[selected].instate(("!disabled",))
+                    editor.modes[selected].current(mode)
+                    editor.filter_buttons[selected].invoke()
+                    wait(root, lambda: app.status_code[0] == "change_confirmed")
+                    assert app.crossovers[index][selected].mode == mode
+                # Another controller links Out8 with Out7 after the confirmed read.
+                usb.dsp.config_overrides[1322] = pack("<H", 0xC0)
+                usb.dsp.config_overrides[1430] = pack("<H", 0)
+                editor.filter_buttons[0].invoke()
+                wait(root, lambda: app.status_code[0] == "crossover_linked" and "Owner Out7" in editor.link_value.cget("text"))
+                assert editor.channel.instate(("readonly",))
+                assert all(button.instate(("disabled",)) for button in editor.filter_buttons)
+            else:
+                for button in (editor.delay_button, editor.polarity_button, *editor.filter_buttons):
+                    assert button.winfo_manager() == ""
+                    assert button.instate(("disabled",))
             app.language_choice.set("Deutsch")
             app.change_language()
             assert editor.read_only_label.cget("text") == "Lesemodus"
@@ -1069,9 +1106,23 @@ def check_usb_profile(firmware, phase, address, index, q):
             app.eq_button.invoke()
             eq = app.equalizer
             wait(root, lambda: len(eq.bands) == 8)
-            assert eq.form.winfo_manager() == ""
-            assert eq.read_only.cget("text") == "Lesemodus"
-            assert eq.apply_button.instate(("disabled",))
+            assert eq.channel.instate(("readonly",))
+            if fir:
+                assert eq.form.winfo_manager() == "grid"
+                assert not eq.read_only.winfo_manager()
+                usb.dsp.config_overrides[80] = pack("<HHBB", 130, 170, 35, 3)
+                eq.variables[2].set("-2")
+                eq.apply_button.invoke()
+                wait(root, lambda: app.status_code[0] == "peq_stale")
+                assert eq.bands[0].gain_db == 1
+                eq.variables[2].set("-2")
+                eq.apply_button.invoke()
+                wait(root, lambda: app.status_code[0] == "change_confirmed")
+                assert eq.bands[0].gain_db == -2
+            else:
+                assert eq.form.winfo_manager() == ""
+                assert eq.read_only.cget("text") == "Lesemodus"
+                assert eq.apply_button.instate(("disabled",))
             eq.hide()
             app.routing_button.invoke()
             matrix = app.routing
@@ -1113,14 +1164,15 @@ def check_usb_profile(firmware, phase, address, index, q):
                 assert generator.note.get() == "Lesemodus"
             else:
                 assert app.fir_generator_button.winfo_manager() == ""
-            expected = {0x10, 0x13, 0x2C, 0x27, 0x40}
-            if editable:
-                expected.add(0x34)
-            assert {cmd for cmd, _ in usb.dsp.requests} == expected
+            read_commands = {0x10, 0x13, 0x2C, 0x27, 0x40}
+            writes = [cmd for cmd, _ in usb.dsp.requests if cmd not in read_commands]
+            assert writes == ([0x34, 0x35, 0x38, 0x36, 0x32, 0x31, 0x33] if fir else [])
             app.connect_button.invoke()
             wait(root, lambda: app.worker is None)
             assert editor.window.state() == "withdrawn"
         finally:
+            app.stopped.set()
+            wait(root, lambda: app.worker is None)
             root.after_cancel(app.poll_after)
             root.destroy()
 
@@ -1333,7 +1385,7 @@ def main():
         check()
         # Collect the destroyed Tk root before the next network worker starts.
         collect()
-    print("Tkinter LAN edits, test tone, FIR generator/export, dynamics, presets, and read-only LAN/USB meter views passed.")
+    print("Tkinter LAN and USB edits, test tone, FIR generator/export, dynamics, presets, and meter views passed.")
 
 
 def check_fir_export():
