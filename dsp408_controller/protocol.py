@@ -19,8 +19,10 @@ DELAY_OFFSET = 4
 DELAY_STEPS_PER_MS = 96
 DELAY_RAW_MAX = 680 * DELAY_STEPS_PER_MS
 FIR_FIRMWARE = "FIR408 V0113P"
+FIR_LINK_READ_ONLY_FIRMWARE = "FIR408 V0115P"
 CLASSIC_FIRMWARE = "DSP408 V0104"
 CLASSIC_READ_ONLY_FIRMWARE = "DSP408 V0104P"
+CHANNEL_LINK_FIRMWARES = (CLASSIC_FIRMWARE, FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE)
 MINI_FIRMWARE = ("4x4MINI V010", "4x4MINIPRO V010")
 MINI_CHANNEL_COUNT = 8
 MINI_RATIO_ADDRESSES = (170, 244, 318, 392)
@@ -73,14 +75,16 @@ CLASSIC_PROFILE = Profile(
     (16, 156, 296, 436, 576, 680, 784, 888, 992, 1096, 1200, 1304),
     (8, 10), 2, 29, 48, 42,
 )
+FIR_PROFILE = Profile(
+    (146, 284, 422, 560, 668, 776, 884, 992, 1100, 1208, 1316, 1424),
+    (16, 154, 292, 430, 568, 676, 784, 892, 1000, 1108, 1216, 1324),
+    (32, 34), 1, 32, 6, 46,
+)
 
 PROFILES = {
     CLASSIC_FIRMWARE: CLASSIC_PROFILE,
-    FIR_FIRMWARE: Profile(
-        (146, 284, 422, 560, 668, 776, 884, 992, 1100, 1208, 1316, 1424),
-        (16, 154, 292, 430, 568, 676, 784, 892, 1000, 1108, 1216, 1324),
-        (32, 34), 1, 32, 6, 46,
-    ),
+    FIR_FIRMWARE: FIR_PROFILE,
+    FIR_LINK_READ_ONLY_FIRMWARE: FIR_PROFILE,
 }
 
 
@@ -223,7 +227,7 @@ def identify(data: bytes) -> str:
 
 
 def is_meter_only_firmware(firmware: str) -> bool:
-    return (firmware == CLASSIC_READ_ONLY_FIRMWARE
+    return (firmware in (CLASSIC_READ_ONLY_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE)
             or firmware in COMPACT_METER_LAYOUTS or firmware in MINI_FIRMWARE)
 
 
@@ -360,12 +364,17 @@ def compact_crossover_link_addresses(firmware: str, channel: int) -> tuple[int, 
 
 def crossover_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
     if firmware == CLASSIC_FIRMWARE:
-        if channel < FIRST_OUTPUT:
-            return (154, 294, 434, 574)
-        return (678, 782, 886, 990, 1094, 1198, 1302, 1406)
+        return channel_link_addresses(firmware, channel)
     if supports_compact_crossover(firmware):
         return compact_crossover_link_addresses(firmware, channel)
     return ()
+
+
+def channel_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
+    gains = PROFILES[firmware].gain_addresses
+    bank = gains[:FIRST_OUTPUT] if channel < FIRST_OUTPUT else gains[FIRST_OUTPUT:]
+    # The 16-bit link word follows the gain, polarity, and delay words.
+    return tuple(address + 6 for address in bank)
 
 
 def decode_link_bank(links: tuple[int | None, ...], first_channel: int) -> tuple[LinkGroup, ...] | None:
@@ -552,6 +561,7 @@ def decode_meters(
     firmware: str, data: bytes, blocks: dict[int, bytes] | None = None,
 ) -> tuple[Meter, ...]:
     classic = uses_classic_meters(firmware)
+    float_meter = classic or firmware == FIR_LINK_READ_ONLY_FIRMWARE
     meter_profile = CLASSIC_PROFILE if classic else PROFILES[firmware]
     if not is_reply(data, 0x40) or len(data) != meter_profile.meter_size:
         raise DspError("invalid_meter")
@@ -561,8 +571,8 @@ def decode_meters(
         offset = 4 + index * 3
         low, high, fraction = data[offset:offset + 3]
         clip = None
-        if classic:
-            # The editor restores 0xBBAACC00. The omitted byte straddles CLIP at the shared word.
+        if float_meter:
+            # The editor restores 0xBBAACC00 from the three transmitted bytes.
             packed = bytes((high, low, fraction, 0))
             amplitude, = unpack(">f", packed)
             level = None
@@ -570,7 +580,7 @@ def decode_meters(
                 level = 20 * log10(amplitude or 1e-7)
                 packed_word = int.from_bytes(packed, "big")
                 clip_word = CLASSIC_INPUT_CLIP_WORD if index < FIRST_OUTPUT else CLASSIC_OUTPUT_CLIP_WORD
-                if packed_word != clip_word:
+                if classic and packed_word != clip_word:
                     clip = amplitude > 0 and packed_word > clip_word
         else:
             raw = low | (high << 8)

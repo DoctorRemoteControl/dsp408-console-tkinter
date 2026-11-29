@@ -20,8 +20,8 @@ from .mini_ui import MiniSettingsView
 from .preset_ui import PresetEditor, StoreEdit
 from .presets import PresetSlot
 from .protocol import (
-    CHANNELS, CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_STEPS_PER_MS,
-    FIR_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
+    CHANNEL_LINK_FIRMWARES, CHANNELS, CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS,
+    CROSSOVER_MODES, DELAY_STEPS_PER_MS, FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
     ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
     crossover_frequency_word, crossover_location, decode_label, delay_word, encode_channel_name, gain_word,
     is_meter_only_firmware, meter_channel_indices, supports_compact_crossover, supports_compact_scalars, uses_classic_meters,
@@ -571,7 +571,7 @@ class ChannelEditor:
             if self.window.state() == "withdrawn":
                 self.channel.current(0)
                 self.render(force=True)
-                if self.controller.firmware.get() == CLASSIC_FIRMWARE:
+                if self.controller.firmware.get() in CHANNEL_LINK_FIRMWARES:
                     self.read_link_groups(automatic=True)
             self.window.deiconify()
             self.window.lift()
@@ -657,8 +657,8 @@ class ChannelEditor:
         editable = self.index >= 0 and self.controller.can_edit()
         firmware = self.controller.firmware.get()
         compact = supports_compact_crossover(firmware)
-        crossover_only = firmware == CLASSIC_READ_ONLY_FIRMWARE
-        read_only = crossover_only or self.controller.mode.get() == "USB"
+        restricted = firmware in (CLASSIC_READ_ONLY_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE)
+        read_only = restricted or self.controller.mode.get() == "USB"
         crossover_editable = self.index >= 0 and self.controller.can_edit_crossover()
         can_choose = (editable or crossover_editable
                       or (read_only and self.index >= 0 and self.controller.channel_editor_available()))
@@ -680,12 +680,12 @@ class ChannelEditor:
             frequency.configure(state="normal" if can_write else "readonly" if read_only else "disabled")
             button.configure(state="normal" if can_write else "disabled")
         for widget in self.delay_widgets:
-            visible = (not crossover_only and (not compact or self.controller.compact_scalar_controls())
+            visible = (not restricted and (not compact or self.controller.compact_scalar_controls())
                        and (not read_only or widget != self.delay_button))
             self.controller._show_cell(widget, visible)
         for widget in self.polarity_widgets:
             self.controller._show_cell(
-                widget, not crossover_only and not compact and (not read_only or widget != self.polarity_button),
+                widget, not restricted and not compact and (not read_only or widget != self.polarity_button),
             )
         for button in self.filter_buttons:
             self.controller._show_cell(button, not read_only)
@@ -709,11 +709,11 @@ class ChannelEditor:
 
     def update_link_controls(self):
         controller = self.controller
-        visible = self.index >= 0 and controller.firmware.get() == CLASSIC_FIRMWARE
+        visible = self.index >= 0 and controller.firmware.get() in CHANNEL_LINK_FIRMWARES
         controller._show_cell(self.link_panel, visible)
-        self.link_button.configure(
-            state="normal" if visible and controller.can_request_settings() and not self.link_read_pending else "disabled",
-        )
+        can_read = (visible and controller.channel_editor_available()
+                    and not controller.change_pending and not controller.meters_delayed)
+        self.link_button.configure(state="normal" if can_read and not self.link_read_pending else "disabled")
         group = self.link_groups[self.index] if visible and self.link_groups else None
         if group is None:
             text = controller.tr("link_group_unknown")
@@ -1315,7 +1315,9 @@ class ControllerWindow:
     def update_controls(self):
         busy = self.worker is not None
         note = ""
-        if is_meter_only_firmware(self.firmware.get()) and not self.meters_delayed:
+        if self.firmware.get() == FIR_LINK_READ_ONLY_FIRMWARE and not self.meters_delayed:
+            note = self.tr("read_only")
+        elif is_meter_only_firmware(self.firmware.get()) and not self.meters_delayed:
             note = self.tr("meter_compact_controls" if self.compact_scalar_controls() else "meter_only")
         elif self.mode.get() == "USB":
             note = self.tr("read_only")
@@ -1420,7 +1422,7 @@ class ControllerWindow:
         firmware = self.firmware.get()
         return self.channel_controls() or (
             not self.stopped.is_set() and bool(self.settings) and (
-                firmware == CLASSIC_READ_ONLY_FIRMWARE or (
+                firmware in (CLASSIC_READ_ONLY_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE) or (
                     supports_compact_crossover(firmware) and (any(self.crossovers) or self.compact_scalar_controls())
                 )
             )

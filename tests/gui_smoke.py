@@ -14,7 +14,7 @@ from dsp408_controller.protocol import CHANNELS
 from dsp408_controller.ui import ControllerWindow
 from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, words as dynamics_words
 from tests.test_compact_meters import set_unlinked_crossovers
-from tests.test_link_groups import set_classic_link_groups
+from tests.test_link_groups import FIR_VERSIONS, set_classic_link_groups, set_fir_link_groups
 from tests.test_mini_settings import mini_usb
 from tests.test_session import LoopbackDsp, SimulatedUsb
 from tests.test_tone import tone_fixture
@@ -767,8 +767,8 @@ def check_linked_crossover():
             root.destroy()
 
 
-def check_link_groups():
-    usb = SimulatedUsb("DSP408 V0104")
+def check_link_groups(firmware):
+    usb = SimulatedUsb(firmware)
     device = UsbDevice("/dev/hidraw99", "Simulated DSP", True)
     with patch("dsp408_controller.ui.list_usb_devices", return_value=[device]), \
          patch("dsp408_controller.ui.HidLink.open", return_value=nullcontext(usb)):
@@ -778,8 +778,8 @@ def check_link_groups():
             app.mode.set("USB")
             app.change_mode()
             app.connect_button.invoke()
-            wait(root, app.can_request_settings)
-            set_classic_link_groups(usb.dsp)
+            wait(root, app.channel_editor_available)
+            (set_fir_link_groups if firmware in FIR_VERSIONS else set_classic_link_groups)(usb.dsp)
             app.editor_button.invoke()
             editor = app.editor
             wait(root, lambda: editor.link_value.cget("text").startswith("Owner"))
@@ -807,8 +807,9 @@ def check_link_groups():
 
 def check_usb_channel_view():
     check_linked_crossover()
-    check_link_groups()
-    collect()
+    for firmware in ("DSP408 V0104", *FIR_VERSIONS):
+        check_link_groups(firmware)
+        collect()
     for firmware, phase, address, index, q in (
         ("DSP408 V0104", 150, 698, 5, b""),
         ("FIR408 V0113P", 148, 1344, 11, b"\x18\x24"),

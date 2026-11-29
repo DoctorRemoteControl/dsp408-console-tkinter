@@ -24,11 +24,12 @@ from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limite
 from .mini import MiniPresetSlot, MiniSettings, channel_name as mini_name, decode_mini_settings
 from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_name, slot_count
 from .protocol import (
-    ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
+    ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_LINK_FIRMWARES, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
     CLASSIC_PROFILE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
-    FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS, MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
+    FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS,
+    MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
     ActivePreset, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
-    _read_field, classic_meter_blocks, compact_crossover_link_addresses,
+    _read_field, channel_link_addresses, classic_meter_blocks, compact_crossover_link_addresses,
     compact_gain_address, compact_mute_address, compact_scalar_blocks,
     crossover_blocks, crossover_frequency_word, crossover_link_addresses, crossover_location,
     decode_active_preset_name, decode_compact_scalars,
@@ -77,7 +78,12 @@ class DspSession:
             mini = self.firmware in MINI_FIRMWARE
             if mini and not link.usb:
                 raise DspError("mini_usb_only")
-            meter_blocks = MINI_METER_BLOCKS if mini else classic_meter_blocks(self.firmware)
+            if mini:
+                meter_blocks = MINI_METER_BLOCKS
+            elif self.firmware == FIR_LINK_READ_ONLY_FIRMWARE:
+                meter_blocks = ()
+            else:
+                meter_blocks = classic_meter_blocks(self.firmware)
             blocks = meter_blocks + crossover_blocks(self.firmware)
             if self.compact_scalars:
                 blocks += compact_scalar_blocks(self.firmware)
@@ -136,10 +142,10 @@ class DspSession:
         )
 
     def read_link_groups(self) -> tuple[LinkGroup | None, ...]:
-        if self.firmware != CLASSIC_FIRMWARE:
+        if self.firmware not in CHANNEL_LINK_FIRMWARES:
             raise DspError("read_only")
         starts = (0, FIRST_OUTPUT)
-        banks = tuple(crossover_link_addresses(self.firmware, start) for start in starts)
+        banks = tuple(channel_link_addresses(self.firmware, start) for start in starts)
         blocks = tuple(address // BLOCK_SIZE for bank in banks for address in bank)
         fresh = self._read_blocks(blocks)
         groups = []
@@ -158,7 +164,7 @@ class DspSession:
         else:
             profile = COMPACT_METER_LAYOUTS.get(self.firmware)
             if profile is None:
-                profile = CLASSIC_PROFILE if self.meter_only else PROFILES[self.firmware]
+                profile = PROFILES.get(self.firmware, CLASSIC_PROFILE)
             size = profile.last_block_size if block == profile.block_count - 1 else BLOCK_SIZE
         data = self._query(0x27, (block,), reply_command=0x24,
                            matches=lambda reply: len(reply) < 5 or reply[4] == block, retry=retry)
