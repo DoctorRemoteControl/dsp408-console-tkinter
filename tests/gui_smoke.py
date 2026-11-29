@@ -226,6 +226,57 @@ def check_lan_connection():
             root.destroy()
 
 
+def check_mini_preset_simulation():
+    root = tk.Tk()
+    app = ControllerWindow(root)
+    try:
+        app.simulation_button.invoke()
+        view = app.simulation_view
+        tree = view.tables["presets"]
+
+        def select(slot):
+            tree.selection_set(str(slot))
+            root.update()
+
+        for index, language in enumerate(("English", "Deutsch")):
+            app.language_choice.set(language)
+            app.change_language()
+            view.identities.current(index)
+            view.identities.event_generate("<<ComboboxSelected>>")
+            root.update()
+            assert len(tree.get_children()) == 31
+            assert "Unsaved Live" in view.active.get() and "U07" in view.active.get()
+            select(1)
+            view.load_button.invoke()
+            view.mute_button.invoke()
+            select(2)
+            assert view.load_button.instate(("disabled",))
+            assert "Stale Old U02!" in tree.item("2", "values")
+            view.name.set("Desk mix")
+            view.save_button.invoke()
+            assert "U02" in view.active.get() and "Desk mix" in view.active.get()
+            select(0)
+            assert view.save_button.instate(("disabled",))
+            view.load_button.invoke()
+            assert not view.muted.get()
+            select(2)
+            view.load_button.invoke()
+            assert view.muted.get() and "1" in view.working.get() and "Analog" in view.working.get()
+            assert view.tables["mini_channels"].item("4", "values")[3] == app.tr("enabled")
+            select(30)
+            assert view.save_button.instate(("disabled",))
+            assert "U30 · Syn U30 recall" in view.confirm_button.cget("text")
+            view.name.set("")
+            view.confirm_button.invoke()
+            view.save_button.invoke()
+            assert view.active.get().endswith("U30") and not view.confirmed.get()
+            assert not view.load_button.instate(("disabled",))
+        assert app.worker is None
+    finally:
+        root.after_cancel(app.poll_after)
+        root.destroy()
+
+
 def check_mini_meter_view():
     firmware = "4x4MINIPRO V010"
     usb = mini_usb(firmware)
@@ -1252,7 +1303,7 @@ def check_lan_test_tone_profile(firmware, block, address):
 
 def main():
     for check in (check_language_switch_with_empty_choices, check_action_icons, check_lan_connection,
-                  check_mini_meter_view, check_v0104p_meter_view, check_compact_meter_view,
+                  check_mini_preset_simulation, check_mini_meter_view, check_v0104p_meter_view, check_compact_meter_view,
                   check_fir_channel_editor, check_parametric_eq,
                   check_routing_matrix, check_preset_dialog, check_preset_store, check_gates,
                   check_limiters, check_compressors, check_compact_dynamics, check_channel_names, check_fir_mode, check_fir_generator,

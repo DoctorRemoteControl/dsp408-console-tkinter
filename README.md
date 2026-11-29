@@ -90,6 +90,21 @@ slot F00 and all 30 user directory entries. Each directory name appears beside
 its occupancy, including names returned by empty slots. **Refresh** rereads
 the directory on the Presets tab and the configuration on all other tabs.
 
+While disconnected, open **Mini preset simulation** and choose a firmware identity.
+The active slot and live name appear above the directory. F00 recalls factory
+settings. U01 and U30 start with distinct stored settings. Select an occupied
+slot to load it, or select any user slot to save. For an occupied destination,
+confirm the displayed slot and previous name. Blank names are allowed.
+Toggle **Mute Out1**, save to U02, load F00, then load U02 to compare the
+readback. Each model keeps its own simulated presets until the app closes.
+
+The embedded working image and three preset images come from offline runs of
+the original Mini V010 build `20230511A` and Mini Pro V010 build `20230106A`.
+Both produced the same bytes for these fixtures. Recall restores the first 420
+bytes and resets the test source, sine selector and output EQ bypass. Physical
+Mini USB connections provide read-only access.
+[Preset images](dsp408_controller/mini-preset-images.json) · [Desktop UI verification](tests/gui_smoke.py)
+
 ## Start on Linux
 
 Use Python 3.11 or later with Tkinter. On Debian or Ubuntu, Tkinter is

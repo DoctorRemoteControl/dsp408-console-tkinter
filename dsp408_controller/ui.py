@@ -16,7 +16,7 @@ from .fir_generator_ui import FirGeneratorEdit, FirGeneratorEditor
 from .gate_ui import GateEdit, GateEditor
 from .limiter_ui import LimiterEdit, LimiterEditor
 from .links import HidLink, TcpLink, UsbDevice, list_usb_devices
-from .mini_ui import MiniSettingsView
+from .mini_ui import MiniPresetSimulationView, MiniSettingsView
 from .preset_ui import PresetEditor, StoreEdit
 from .presets import PresetSlot
 from .protocol import (
@@ -203,6 +203,12 @@ TEXT = {
     "read_only": ("Read-only", "Lesemodus"),
     "meter_only": ("Live meters · read-only", "Live-Pegel · Lesemodus"),
     "meter_compact_controls": ("Live meters · channel controls", "Live-Pegel · Kanalsteuerung"),
+    "mini_simulation": ("Mini preset simulation", "Mini-Preset-Simulation"),
+    "mini_simulation_note": ("Changes stay in this simulation until the app closes.",
+                            "Änderungen bleiben bis zum Beenden der App in dieser Simulation."),
+    "mini_simulation_mute": ("Mute Out1", "Out1 stummschalten"),
+    "mini_simulation_name": ("Name (0–14 printable ASCII characters)", "Name (0–14 druckbare ASCII-Zeichen)"),
+    "mini_unnamed": ("Unnamed preset", "Unbenanntes Preset"),
     "mini_settings": ("Mini USB settings", "Mini-USB-Einstellungen"),
     "mini_channels": ("Channels", "Kanäle"),
     "mini_output_bypass": ("Output bypass", "Ausgangs-Bypass"),
@@ -1120,6 +1126,10 @@ class ControllerWindow:
         status_label.grid(row=1, column=0, columnspan=6, sticky="w", pady=(4, 0))
         self.mode_note = ttk.Label(footer)
         self.mode_note.grid(row=1, column=7, sticky="e", pady=(4, 0))
+        self.simulation_view = MiniPresetSimulationView(self)
+        self.simulation_button = ttk.Button(footer, command=self.simulation_view.show)
+        self.simulation_button.grid(row=0, column=1, sticky="e")
+        self.labels.append((self.simulation_button, "mini_simulation"))
         self.mini_settings = MiniSettingsView(self)
         self.mini_button = ttk.Button(footer, command=self.mini_settings.show)
         self.mini_button.grid(row=0, column=1, sticky="e")
@@ -1247,6 +1257,7 @@ class ControllerWindow:
         for widget, key in self.labels:
             widget.configure(text=self.tr(key))
         self.mini_settings.change_language()
+        self.simulation_view.change_language()
         self.editor.change_language()
         self.equalizer.change_language()
         self.routing.change_language()
@@ -1344,6 +1355,9 @@ class ControllerWindow:
             row.gain_entry.configure(state=gain_state)
             row.apply_button.configure(state=gain_state)
             row.mute_button.configure(state="normal" if settings.muted is not None else "disabled")
+        self._show_cell(self.simulation_button, not busy)
+        if busy:
+            self.simulation_view.hide()
         self._show_cell(self.mini_button, self.mini_settings.available())
         self.mini_button.configure(state="normal" if self.mini_settings.can_read() else "disabled")
         if not self.mini_settings.available():

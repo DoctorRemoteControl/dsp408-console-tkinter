@@ -1,9 +1,10 @@
-"""Read-only Mini USB settings and preset directory."""
+"""Mini USB readback and the offline preset simulation."""
 
 import tkinter as tk
 from tkinter import ttk
 
 from .limiters import RATIO_LABELS
+from .mini_simulation import MiniPresetSimulation
 from .protocol import CHANNELS, MINI_FIRMWARE
 from .tone_ui import SOURCE_KEYS
 
@@ -22,7 +23,7 @@ COLUMNS = {
 
 
 class MiniSettingsView:
-    def __init__(self, controller):
+    def __init__(self, controller, *, simulation=False):
         self.controller = controller
         self.state = None
         self.directory = None
@@ -59,8 +60,11 @@ class MiniSettingsView:
         footer.pack(fill="x", pady=(8, 0))
         self.refresh = controller.icon_button(footer, "refresh", self.read)
         self.refresh.pack(side="left")
-        ttk.Label(footer, textvariable=controller.status).pack(side="left", padx=10)
-        controller.label(footer, "read_only").pack(side="right")
+        if simulation:
+            controller.label(footer, "mini_simulation_note").pack(side="left", padx=10)
+        else:
+            ttk.Label(footer, textvariable=controller.status).pack(side="left", padx=10)
+            controller.label(footer, "read_only").pack(side="right")
 
     def available(self):
         c = self.controller
@@ -195,3 +199,136 @@ class MiniSettingsView:
         hz = tone.frequency_hz
         stored = unknown(tone.sine_selector) if hz is None else number(hz, 0 if int(hz) == hz else 1) + " Hz"
         self.rows("test_tone", [(source, stored)])
+
+
+class MiniPresetSimulationView(MiniSettingsView):
+    def __init__(self, controller):
+        super().__init__(controller, simulation=True)
+        self.models = {}
+        self.firmware = tk.StringVar(value=MINI_FIRMWARE[0])
+        self.muted = tk.BooleanVar()
+        self.name = tk.StringVar()
+        self.confirmed = tk.BooleanVar()
+        self.target = None
+
+        form = ttk.Frame(self.pages["presets"])
+        form.grid(row=3, column=0, sticky="ew", pady=8)
+        self.identities = ttk.Combobox(form, state="readonly", values=MINI_FIRMWARE, textvariable=self.firmware)
+        self.identities.grid(row=0, column=0, sticky="w")
+        self.identities.bind("<<ComboboxSelected>>", lambda _: self.switch_model())
+        self.mute_button = ttk.Checkbutton(form, variable=self.muted, command=self.set_mute)
+        self.mute_button.grid(row=0, column=1, sticky="w", padx=8)
+        controller.labels.append((self.mute_button, "mini_simulation_mute"))
+        self.working = tk.StringVar()
+        ttk.Label(form, textvariable=self.working).grid(row=0, column=2, sticky="w")
+        controller.label(form, "mini_simulation_name").grid(row=1, column=0, sticky="w")
+        self.entry = ttk.Entry(form, textvariable=self.name, width=16)
+        self.entry.grid(row=2, column=0, sticky="w")
+        self.load_button = ttk.Button(form, command=self.load)
+        self.load_button.grid(row=2, column=1, padx=8, sticky="w")
+        self.save_button = ttk.Button(form, command=self.store)
+        self.save_button.grid(row=2, column=2, sticky="w")
+        controller.labels.extend(((self.load_button, "load_preset"), (self.save_button, "store_preset")))
+        self.confirm_button = ttk.Checkbutton(form, variable=self.confirmed, command=self.update_controls)
+        self.confirm_button.grid(row=3, column=0, columnspan=3, sticky="w", pady=(5, 0))
+        self.tables["presets"].configure(selectmode="browse")
+        self.tables["presets"].bind("<<TreeviewSelect>>", lambda _: self.select())
+        self.name.trace_add("write", lambda *_: self.update_controls())
+
+    def can_read(self):
+        return self.controller.worker is None
+
+    def show(self):
+        if self.can_read():
+            self.tabs.select(self.pages["presets"])
+            self.window.deiconify()
+            self.read()
+            self.window.lift()
+
+    def hide(self):
+        super().hide()
+        self.target = None
+
+    def switch_model(self):
+        self.window.title(self.controller.tr("mini_simulation") + " · " + self.firmware.get())
+        table = self.tables["presets"]
+        table.selection_remove(*table.selection())
+        self.target = None
+        self.name.set("")
+        self.confirmed.set(False)
+        self.read()
+
+    @property
+    def model(self):
+        firmware = self.firmware.get()
+        if firmware not in self.models:
+            self.models[firmware] = MiniPresetSimulation(firmware)
+        return self.models[firmware]
+
+    def read(self):
+        if self.can_read():
+            self.directory = self.model.directory()
+            self.state = self.model.settings()
+            self.render()
+            self.select()
+
+    def select(self):
+        selection = self.tables["presets"].selection()
+        slot = self.directory.slots[int(selection[0])] if selection and self.directory else None
+        if self.target != slot:
+            self.target = slot
+            self.confirmed.set(False)
+            name = ""
+            if slot and slot.number:
+                name = slot.name if slot.occupied else self.directory.active.name
+            self.name.set(name)
+        self.update_controls()
+
+    def update_controls(self):
+        super().update_controls()
+        slot = self.target
+        can_store = self.can_read() and slot is not None and slot.number > 0
+        needs_confirmation = can_store and slot.occupied
+        valid = len(self.name.get()) <= 14 and all(32 <= ord(ch) <= 126 for ch in self.name.get())
+        self.load_button.configure(state="normal" if self.can_read() and slot and slot.occupied else "disabled")
+        self.entry.configure(state="normal" if can_store else "disabled")
+        self.save_button.configure(state="normal" if can_store and valid and
+                                   (not needs_confirmation or self.confirmed.get()) else "disabled")
+        if needs_confirmation:
+            old = slot.name or self.controller.tr("mini_unnamed")
+            self.confirm_button.configure(text=self.controller.tr("confirm_preset_overwrite").format(slot=f"{slot.label} · {old}"))
+            self.confirm_button.grid()
+        else:
+            self.confirm_button.grid_remove()
+
+    def set_mute(self):
+        if self.can_read():
+            self.model.set_mute(self.muted.get())
+            self.read()
+
+    def load(self):
+        if self.can_read() and self.target and self.target.occupied:
+            self.model.recall(self.target.number)
+            self.confirmed.set(False)
+            self.read()
+
+    def store(self):
+        if self.can_read() and self.target and not self.save_button.instate(("disabled",)):
+            self.model.store(self.target.number, self.name.get(), self.target if self.confirmed.get() else None)
+            self.confirmed.set(False)
+            self.read()
+
+    def render(self):
+        super().render()
+        if self.state:
+            out = self.state.channels[4]
+            self.muted.set(out.muted)
+            tr = self.controller.tr
+            number = self.controller.format_number
+            self.working.set(f"Out1 · {number(out.gain_db, 1)} dB · {number(out.delay_ms, 1)} ms · "
+                             + tr(SOURCE_KEYS[self.state.tone.source_raw]))
+        self.update_controls()
+
+    def change_language(self):
+        super().change_language()
+        self.window.title(self.controller.tr("mini_simulation") + " · " + self.firmware.get())
