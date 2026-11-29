@@ -18,4 +18,4 @@ dsp408-controller = "dsp408_controller.browser_service:main"
 include = ["dsp408_controller*"]
 
 [tool.setuptools.package-data]
-dsp408_controller = ["icons/*.png", "icons/buttons.svg", "mini-preset-images.json", "web/*"]
+dsp408_controller = ["mini-preset-images.json", "web/*"]

@@ -212,21 +212,30 @@ class BrowserHostTests(unittest.TestCase):
 
     def test_native_usb_mini_readback_and_fir_checked_edits(self):
         from unittest.mock import patch
-        from dsp408_controller.links import HidLink
+        from dsp408_controller.links import HidLink, UsbDevice
         from tests.test_mini_settings import mini_usb
         from tests.test_link_group_edits import emulated_hid
         from tests.test_session import SimulatedDsp, set_unlinked_fir_crossovers
 
-        for firmware in (MINI_FIRMWARE[0], "FIR408 V0113P"):
+        devices = [
+            UsbDevice("/dev/hidraw8", "Other DSP", False),
+            UsbDevice("/dev/hidraw9", "Selected DSP", True),
+        ]
+        with patch("dsp408_controller.browser_host.list_usb_devices", return_value=devices):
+            targets = self.host.list_targets("usb")
+        self.assertEqual([t["id"] for t in targets], [d.path for d in devices])
+        self.assertEqual([t["accessible"] for t in targets], [False, True])
+        for firmware in (*MINI_FIRMWARE, "FIR408 V0113P"):
             dsp = mini_usb(firmware).dsp if firmware in MINI_FIRMWARE else SimulatedDsp(firmware)
             if firmware not in MINI_FIRMWARE:
                 set_unlinked_fir_crossovers(dsp)
             with (
                 emulated_hid(dsp) as link,
-                patch.object(HidLink, "open", return_value=link),
+                patch.object(HidLink, "open", return_value=link) as open_usb,
                 patch.object(HidLink, "__exit__"),
             ):
-                self.host.connect(dict(transport="usb", id="/dev/hidraw-test"))
+                self.host.connect(dict(transport="usb", id=targets[1]["id"]))
+                open_usb.assert_called_once_with("/dev/hidraw9")
                 cap = self.host.read("capabilities", {})["write_channels"]
                 if firmware in MINI_FIRMWARE:
                     self.assertEqual(self.host.read("channel-status", {})["channels"][7]["name"], "Speaker4")

@@ -1,0 +1,4 @@
+dsp408_controller/web/*.css text eol=lf
+dsp408_controller/web/*.html text eol=lf
+dsp408_controller/web/*.js text eol=lf
+dsp408_controller/web/*.json text eol=lf

@@ -1,0 +1,8 @@
+{
+  "files.readonlyInclude": {
+    "**/dsp408_controller/web/**": true
+  },
+  "files.readonlyExclude": {
+    "**/dsp408_controller/web/console-adapter.js": true
+  }
+}

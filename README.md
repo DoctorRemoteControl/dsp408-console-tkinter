@@ -150,7 +150,7 @@ The embedded working image and three preset images come from offline runs of
 the original Mini V010 build `20230511A` and Mini Pro V010 build `20230106A`.
 Both produced the same bytes for these fixtures. Recall restores the first 420
 bytes and resets the test source, sine selector and output EQ bypass.
-[Preset images](dsp408_controller/mini-preset-images.json) · [Desktop UI verification](tests/gui_smoke.py)
+[Preset images](dsp408_controller/mini-preset-images.json) · [Installed console browser test](tests/browser_smoke.cjs)
 
 ## Device controls
 
@@ -341,10 +341,13 @@ affected settings back. Use LAN for presets, routing and dynamics edits.
 
 ## Updating the shared screens
 
-The wheel bundles a pinned copy of `dsp408-console-ui/web` under
-`dsp408_controller/web`. Edit shared screens and messages in the standalone
-UI project. From this Python checkout, use the exporter to update or verify
-the bundle. The Python host adapter stays beside the imported files.
+The wheel bundles a pinned copy of the shared screens in `dsp408_controller/web`.
+Edit screens, messages, styles and icons in the shared UI repository. The
+Python-specific bridge lives in `dsp408_controller/web/console-adapter.js`.
+[Shared UI source](https://github.com/DoctorRemoteControl/dsp408-console-ui)
+
+With the two checkouts side by side, run the exporter from the Python checkout
+and replace `COMMIT` with the shared UI revision.
 
 ```sh
 python3 ../dsp408-console-ui/tools/export_console.py dsp408_controller/web --ref COMMIT
@@ -353,29 +356,28 @@ python3 ../dsp408-console-ui/tools/export_console.py dsp408_controller/web --ref
 
 ## Verify
 
-Run these checks from the project directory. The optional browser smoke test
-uses `playwright-core`, a local Chromium installation and the installed launcher.
-It opens two real tabs and verifies release of an emulated LAN device. The
-legacy Tkinter GUI tests use Xvfb and `xauth` to supply a display on Linux.
+Run the unit tests from the project directory. They verify the SHA-256 of every
+bundled shared file and exercise the Python host, device sessions, settings
+edits, late meter recovery and USB reports with simulated devices.
 
 ```sh
 python3 -m unittest discover -v
-DSP_LAUNCHER="$PWD/.venv/bin/dsp408-controller" CHROMIUM_PATH=/usr/bin/chromium node --test tests/browser_smoke.cjs
-xvfb-run -a python3 -m tests.gui_smoke
-xvfb-run -a python3 -m tests.gui_smoke_links
 ```
 
-GitHub Actions runs the unit suite and general GUI smoke test on Ubuntu.
+The browser smoke test launches the installed console from outside the checkout.
+It exercises a FIR408 loopback, link edits on a DSP204, Mini preset recall
+and store, and the connection lifecycle across browser tabs. With the virtual
+environment from the Linux setup above, Node.js and Chromium installed, run
+the following commands. Set `CHROMIUM_PATH` to your Chromium executable.
+
+```sh
+npm install --prefix .venv --ignore-scripts --no-save playwright-core@1.64.1
+NODE_PATH="$PWD/.venv/node_modules" DSP_LAUNCHER="$PWD/.venv/bin/dsp408-controller" CHROMIUM_PATH=/usr/bin/chromium node --test tests/browser_smoke.cjs
+```
+
+GitHub Actions runs the unit suite and the installed console browser test on Ubuntu.
 [Verification workflow](.github/workflows/verify.yml)
 
-The suite uses simulated devices to exercise settings, edits, late meter
-recovery and USB reports. The GUI smoke test covers gain, mute, timing,
-crossovers, test tone, FIR coefficient export and read-only DSP408 V0104P
-crossovers and dynamics. It also covers DSP408 V0104 test tone edits over LAN
-and read-only test tone on DSP408 V0104 over simulated USB and DSP408 V0104P
-over LAN and simulated USB. The channel links smoke test covers preview,
-confirmation, recovery across application restart, dissolution over loopback,
-and link creation through the Mini and Mini Pro USB selector.
 Channel link edits passed offline replays of the original firmware commands
 for both banks on every profile listed above that supports edits.
 DSP408 V0104P settings reads also passed offline replay of replies
