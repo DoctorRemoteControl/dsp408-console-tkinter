@@ -19,9 +19,9 @@ from .links import HidLink, TcpLink, UsbDevice, list_usb_devices
 from .preset_ui import PresetEditor, StoreEdit
 from .presets import PresetSlot
 from .protocol import (
-    CHANNELS, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_STEPS_PER_MS,
+    CHANNELS, CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_STEPS_PER_MS,
     FIR_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
-    ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, Meter, Settings,
+    ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
     crossover_frequency_word, decode_label, delay_word, encode_channel_name, gain_word,
     is_meter_only_firmware, meter_channel_indices, supports_compact_crossover, supports_compact_scalars, uses_classic_meters,
 )
@@ -66,6 +66,13 @@ TEXT = {
     "polarity_normal": ("Normal", "Normal"),
     "polarity_inverted": ("Inverted", "Invertiert"),
     "channel_settings": ("Channel settings…", "Kanaleinstellungen …"),
+    "link_group": ("Link group", "Kanalverknüpfung"),
+    "link_group_read": ("Read links", "Verknüpfungen lesen"),
+    "link_group_reading": ("Reading link groups …", "Kanalverknüpfungen werden gelesen …"),
+    "link_group_loaded": ("Link groups read.", "Kanalverknüpfungen gelesen."),
+    "link_group_unknown": ("Unknown", "Unbekannt"),
+    "link_group_independent": ("Independent", "Unverknüpft"),
+    "link_group_members": ("Owner {owner} · Members {members}", "Hauptkanal {owner} · Mitglieder {members}"),
     "channel_name": ("Channel name", "Kanalname"),
     "channel_name_hint": ("Up to 8 ASCII characters. Leave blank to clear.",
                           "Bis zu 8 ASCII-Zeichen. Zum Löschen leer lassen."),
@@ -443,15 +450,25 @@ class ChannelEditor:
             self.modes.append(mode)
             self.frequencies.append(frequency)
             self.filter_buttons.append(button)
+        self.link_panel = ttk.Frame(panel)
+        self.link_panel.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self.link_panel.columnconfigure(1, weight=1)
+        controller.label(self.link_panel, "link_group").grid(row=0, column=0, sticky="w", padx=(0, 12))
+        self.link_value = ttk.Label(self.link_panel, wraplength=265)
+        self.link_value.grid(row=0, column=1, sticky="w", padx=(0, 12))
+        self.link_button = ttk.Button(self.link_panel, command=self.read_link_groups)
+        self.link_button.grid(row=0, column=2, sticky="e")
+        controller.labels.append((self.link_button, "link_group_read"))
         ttk.Label(panel, textvariable=controller.status, wraplength=460).grid(
-            row=6, column=0, columnspan=3, sticky="w", pady=(10, 0),
+            row=7, column=0, columnspan=3, sticky="w", pady=(10, 0),
         )
         self.read_only_label = controller.label(panel, "read_only", "Firmware.TLabel")
-        self.read_only_label.grid(row=7, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.read_only_label.grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.index = -1
         self.channel_indices: tuple[int, ...] = ()
         self.settings = Settings(None, None)
         self.pair: CrossoverPair | None = None
+        self.link_groups: tuple[LinkGroup | None, ...] = ()
         self.name_baseline: bytes | None = None
         self.fir_mode_baseline: FirMode | None = None
         self.name_prefill = ""
@@ -489,6 +506,7 @@ class ChannelEditor:
         self.index = -1
         self.settings = Settings(None, None)
         self.pair = None
+        self.link_groups = ()
         self.load_name(None)
         self.load_fir_mode(None)
 
@@ -550,6 +568,7 @@ class ChannelEditor:
         self.channel.configure(state="readonly" if can_choose else "disabled")
         self.update_name_controls()
         self.update_fir_mode_controls()
+        self.update_link_controls()
         delay = self.index >= 0 and self.controller.can_edit_scalar() and self.settings.delay_ms is not None
         self.delay.configure(state="normal" if delay else "readonly" if read_only else "disabled")
         self.delay_button.configure(state="normal" if delay else "disabled")
@@ -575,6 +594,27 @@ class ChannelEditor:
             self.read_only_label.grid()
         else:
             self.read_only_label.grid_remove()
+
+    def read_link_groups(self):
+        if self.link_button.instate(("!disabled",)):
+            self.link_groups = ()
+            self.controller.queue_edit((0, "link_group_read", None))
+
+    def update_link_controls(self):
+        controller = self.controller
+        visible = self.index >= 0 and controller.firmware.get() == CLASSIC_FIRMWARE
+        controller._show_cell(self.link_panel, visible)
+        self.link_button.configure(state="normal" if visible and controller.can_request_settings() else "disabled")
+        group = self.link_groups[self.index] if visible and self.link_groups else None
+        if group is None:
+            text = controller.tr("link_group_unknown")
+        elif len(group.members) == 1:
+            text = controller.tr("link_group_independent")
+        else:
+            text = controller.tr("link_group_members").format(
+                owner=CHANNELS[group.owner], members=", ".join(CHANNELS[member] for member in group.members),
+            )
+        self.link_value.configure(text=text)
 
     def load_name(self, raw: bytes | None):
         self.name_baseline = raw
@@ -671,7 +711,7 @@ class ChannelEditor:
 
 
 Parameter = Literal[
-    "gain", "mute", "delay", "polarity", "name", "fir_mode", "crossover", "peq_read", "peq_write",
+    "gain", "mute", "delay", "polarity", "name", "fir_mode", "crossover", "link_group_read", "peq_read", "peq_write",
     "matrix_read", "matrix_write", "preset_read", "preset_recall", "preset_store",
     "gate_read", "gate_write", "compressor_read", "compressor_write", "limiter_read", "limiter_write",
     "fir_generator_read", "fir_generator_write", "fir_export", "test_tone_read", "test_tone_write",
@@ -725,6 +765,9 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                 if parameter == "fir_mode":
                     status = session.set_fir_mode(index, value.mode, value.baseline)
                     events.put(("fir_mode_changed", (index, status, session.fir_modes, session.settings, session.crossovers)))
+                    continue
+                if parameter == "link_group_read":
+                    events.put(("link_groups_loaded", session.read_link_groups()))
                     continue
                 if parameter == "peq_read":
                     events.put(("peq_loaded", (index, session.read_peq(index))))
@@ -1356,6 +1399,8 @@ class ControllerWindow:
             self.set_status("matrix_reading")
         elif edit[1] == "test_tone_read":
             self.set_status("test_tone_reading")
+        elif edit[1] == "link_group_read":
+            self.set_status("link_group_reading")
         elif edit[1] == "test_tone_write":
             self.set_status("test_tone_applying")
         elif edit[1] == "gate_read":
@@ -1378,6 +1423,7 @@ class ControllerWindow:
             if self.status_code[0] in (
                 "peq_reading", "matrix_reading", "preset_reading", "gate_reading", "compressor_reading", "limiter_reading",
                 "fir_generator_reading", "fir_export_reading", "fir_export_choose_file", "test_tone_reading",
+                "link_group_reading",
             ):
                 self.change_pending = False
             self.stopped.set()
@@ -1468,6 +1514,12 @@ class ControllerWindow:
                         changed = index == self.editor.index
                         self.editor.render(changed=parameter if changed else None,
                                            selected_pass=selected_pass if changed else None, status=status)
+                        self.update_controls()
+                    elif kind == "link_groups_loaded":
+                        self.change_pending = False
+                        if self.editor.index >= 0:
+                            self.editor.link_groups = data
+                        self.set_status("link_group_loaded")
                         self.update_controls()
                     elif kind == "peq_loaded":
                         index, bands = data

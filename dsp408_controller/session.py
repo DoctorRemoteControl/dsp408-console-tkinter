@@ -26,12 +26,12 @@ from .protocol import (
     ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
     CLASSIC_PROFILE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
     FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS, MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
-    ActivePreset, CrossoverPair, DspError, FirMode, Meter, Settings,
+    ActivePreset, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
     _read_field, classic_meter_blocks, compact_crossover_link_addresses,
     compact_gain_address, compact_mute_address, compact_scalar_blocks,
     crossover_blocks, crossover_frequency_word, crossover_link_addresses, crossover_location,
     decode_active_preset_name, decode_compact_scalars,
-    decode_crossover, decode_fir_mode, decode_label, decode_meters, decode_mini_meters, decode_settings,
+    decode_crossover, decode_fir_mode, decode_label, decode_link_bank, decode_meters, decode_mini_meters, decode_settings,
     delay_word, encode_channel_name, fir_mode_address, gain_from_word, gain_word, identify, is_independent_link_target,
     is_meter_only_firmware, is_reply,
     meter_channel_indices, read_channel_name_records, read_word, required_blocks, supports_compact_crossover,
@@ -133,6 +133,19 @@ class DspSession:
             decode_crossover(location, self._blocks) if (location := crossover_location(self.firmware, index)) else None
             for index in range(len(CHANNELS))
         )
+
+    def read_link_groups(self) -> tuple[LinkGroup | None, ...]:
+        if self.firmware != CLASSIC_FIRMWARE:
+            raise DspError("read_only")
+        starts = (0, FIRST_OUTPUT)
+        banks = tuple(crossover_link_addresses(self.firmware, start) for start in starts)
+        blocks = tuple(address // BLOCK_SIZE for bank in banks for address in bank)
+        fresh = self._read_blocks(blocks)
+        groups = []
+        for start, addresses in zip(starts, banks, strict=True):
+            words = tuple(read_word(address, fresh) for address in addresses)
+            groups.extend(decode_link_bank(words, start) or (None,) * len(addresses))
+        return tuple(groups)
 
     def _discard_tcp_replies(self) -> None:
         if isinstance(self.link, TcpLink):

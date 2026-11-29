@@ -14,6 +14,7 @@ from dsp408_controller.protocol import CHANNELS
 from dsp408_controller.ui import ControllerWindow
 from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, words as dynamics_words
 from tests.test_compact_meters import set_unlinked_crossovers
+from tests.test_link_groups import set_classic_link_groups
 from tests.test_session import LoopbackDsp, SimulatedUsb
 from tests.test_tone import tone_fixture
 from tests.test_v0104p_readback import FIRMWARE as V0104P, populate_v0104p_configuration
@@ -693,7 +694,49 @@ def check_routing_matrix():
             root.destroy()
 
 
+def check_link_groups():
+    usb = SimulatedUsb("DSP408 V0104")
+    device = UsbDevice("/dev/hidraw99", "Simulated DSP", True)
+    with patch("dsp408_controller.ui.list_usb_devices", return_value=[device]), \
+         patch("dsp408_controller.ui.HidLink.open", return_value=nullcontext(usb)):
+        root = tk.Tk()
+        app = ControllerWindow(root)
+        try:
+            app.mode.set("USB")
+            app.change_mode()
+            app.connect_button.invoke()
+            wait(root, app.can_request_settings)
+            set_classic_link_groups(usb.dsp)
+            app.editor_button.invoke()
+            editor = app.editor
+            assert editor.link_value.cget("text") == "Unknown"
+            editor.link_button.invoke()
+            wait(root, lambda: not app.change_pending)
+            assert editor.link_value.cget("text") == "Owner InA · Members InA, InD"
+            for index, text in ((1, "Independent"), (3, "Owner InA · Members InA, InD"),
+                                (11, "Owner Out2 · Members Out2, Out8")):
+                editor.channel.current(index)
+                editor.channel.event_generate("<<ComboboxSelected>>")
+                root.update()
+                assert editor.link_value.cget("text") == text
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            assert editor.link_value.cget("text") == "Hauptkanal Out2 · Mitglieder Out2, Out8"
+            usb.dsp.config_overrides[782] = pack("<H", 2)  # Leaves Out8 without an owner.
+            editor.link_button.invoke()
+            wait(root, lambda: not app.change_pending)
+            assert editor.link_value.cget("text") == "Unbekannt"
+            assert not usb.dsp.received_write
+        finally:
+            app.stopped.set()
+            wait(root, lambda: app.worker is None)
+            root.after_cancel(app.poll_after)
+            root.destroy()
+
+
 def check_usb_channel_view():
+    check_link_groups()
+    collect()
     for firmware, phase, address, index, q in (
         ("DSP408 V0104", 150, 698, 5, b""),
         ("FIR408 V0113P", 148, 1344, 11, b"\x18\x24"),

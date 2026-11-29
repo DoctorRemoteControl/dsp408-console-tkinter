@@ -143,6 +143,12 @@ class CrossoverEdit:
 
 
 @dataclass(frozen=True)
+class LinkGroup:
+    owner: int
+    members: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class Meter:
     level_db: float | None
     clip: bool | None = None
@@ -362,23 +368,30 @@ def crossover_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
     return ()
 
 
-def is_independent_link_target(links: tuple[int | None, ...], channel: int) -> bool:
-    target = channel if channel < FIRST_OUTPUT else channel - FIRST_OUTPUT
-    if links[target] != 1 << target:
-        return False
+def decode_link_bank(links: tuple[int | None, ...], first_channel: int) -> tuple[LinkGroup, ...] | None:
     # Owner words form a disjoint partition. Followers have zero and an earlier owner.
     covered = 0
+    groups: dict[int, LinkGroup] = {}
     for index, mask in enumerate(links):
         bit = 1 << index
         if mask is None or mask >> len(links):
-            return False
+            return None
         if mask:
             if not mask & bit or mask & (bit - 1) or mask & covered:
-                return False
+                return None
+            members = tuple(first_channel + member for member in range(len(links)) if mask & (1 << member))
+            group = LinkGroup(first_channel + index, members)
+            groups.update((member, group) for member in members)
             covered |= mask
         elif not covered & bit:
-            return False
-    return True
+            return None
+    return tuple(groups[first_channel + index] for index in range(len(links)))
+
+
+def is_independent_link_target(links: tuple[int | None, ...], channel: int) -> bool:
+    first_channel = 0 if channel < FIRST_OUTPUT else FIRST_OUTPUT
+    groups = decode_link_bank(links, first_channel)
+    return groups is not None and groups[channel - first_channel].members == (channel,)
 
 
 def crossover_location(firmware: str, index: int) -> tuple[int, int] | None:
