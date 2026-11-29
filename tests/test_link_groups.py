@@ -1,4 +1,4 @@
-"""Read back link groups over DSP408 and FIR408 LAN and USB sessions."""
+"""Read back link groups over LAN and USB sessions."""
 
 from struct import pack
 import unittest
@@ -13,6 +13,7 @@ from tests.test_session import (
 FIR_INPUT_LINKS = (152, 290, 428, 566)
 FIR_OUTPUT_LINKS = (674, 782, 890, 998, 1106, 1214, 1322, 1430)
 FIR_VERSIONS = ("FIR408 V0113P", "FIR408 V0115P")
+COMPACT_VERSIONS = ("DSP204 V0104", "DSP204 V0104P", "DSP206 V0104", "DSP206 V0104P")
 
 
 def set_classic_link_groups(dsp):
@@ -25,6 +26,13 @@ def set_fir_link_groups(dsp):
         (*FIR_INPUT_LINKS, *FIR_OUTPUT_LINKS), (9, 2, 4, 0, 1, 130, 4, 8, 16, 32, 64, 0), strict=True,
     ):
         dsp.config_overrides[address] = pack("<H", word)
+
+
+def set_compact_link_groups(dsp, outputs):
+    set_classic_link_bank(dsp, (154, 294), (3, 0))
+    output_links = (394, 494, 594, 694, 794, 894)[:outputs]
+    words = (1, 10, 4, 0) if outputs == 4 else (1, 34, 4, 8, 16, 0)
+    set_classic_link_bank(dsp, output_links, words)
 
 
 class LinkGroupTests(unittest.TestCase):
@@ -45,15 +53,42 @@ class LinkGroupTests(unittest.TestCase):
         self.assertEqual(dsp.requests[start:], [(0x27, (block,)) for block in indices])
 
     def test_reads_groups_over_lan(self):
-        for firmware in ("DSP408 V0104", *FIR_VERSIONS):
+        for firmware in ("DSP408 V0104", "DSP408 V0104P", *FIR_VERSIONS):
             with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer, TcpLink.open(*peer.server_address) as link:
                 self.check_link_groups(DspSession(link), peer.dsp)
 
     def test_reads_groups_over_usb(self):
-        for firmware in ("DSP408 V0104", *FIR_VERSIONS):
+        for firmware in ("DSP408 V0104", "DSP408 V0104P", *FIR_VERSIONS):
             with self.subTest(firmware=firmware):
                 link = SimulatedUsb(firmware)
                 self.check_link_groups(DspSession(link), link.dsp)
+
+    def check_compact_link_groups(self, session, dsp):
+        outputs = 4 if session.firmware.startswith("DSP204") else 6
+        last = outputs + 3
+        set_compact_link_groups(dsp, outputs)
+        start = len(dsp.requests)
+        groups = session.read_link_groups()
+        expected = [None] * 12
+        expected[0] = expected[1] = (0, (0, 1))
+        for index in range(4, last + 1):
+            expected[index] = (5, (5, last)) if index in (5, last) else (index, (index,))
+        self.assertEqual([(group.owner, group.members) if group else None for group in groups], expected)
+        self.assertEqual(dsp.requests[start:], [(0x27, (block,)) for block in (3, 5, *range(7, 7 + 2 * outputs, 2))])
+
+        dsp.config_overrides[294] = pack("<H", 2)  # Overlaps the owner's mask.
+        self.assertEqual(session.read_link_groups(), (None,) * 4 + groups[4:])
+
+    def test_reads_compact_groups_over_lan(self):
+        for firmware in COMPACT_VERSIONS:
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer, TcpLink.open(*peer.server_address) as link:
+                self.check_compact_link_groups(DspSession(link), peer.dsp)
+
+    def test_reads_compact_groups_over_usb(self):
+        for firmware in COMPACT_VERSIONS:
+            with self.subTest(firmware=firmware):
+                link = SimulatedUsb(firmware)
+                self.check_compact_link_groups(DspSession(link), link.dsp)
 
     def test_rejects_fir_writes_on_v0115p_lan(self):
         with LoopbackDsp("FIR408 V0115P") as peer, TcpLink.open(*peer.server_address) as link:
@@ -94,13 +129,3 @@ class LinkGroupTests(unittest.TestCase):
                 peer.reply_overrides[(0x27, (28,))] = encode_frame(reply(0x24, bytes((28,)) + bytes(49)))
                 with self.assertRaisesRegex(DspError, "invalid_block"):
                     session.read_link_groups()
-
-    def test_other_firmware_does_not_request_link_blocks(self):
-        for firmware in ("DSP408 V0104P", "DSP204 V0104", "DSP206 V0104P"):
-            with self.subTest(firmware=firmware):
-                link = SimulatedUsb(firmware)
-                session = DspSession(link)
-                start = len(link.dsp.requests)
-                with self.assertRaisesRegex(DspError, "read_only"):
-                    session.read_link_groups()
-                self.assertEqual(link.dsp.requests[start:], [])

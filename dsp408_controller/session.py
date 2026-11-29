@@ -148,10 +148,12 @@ class DspSession:
         banks = tuple(channel_link_addresses(self.firmware, start) for start in starts)
         blocks = tuple(address // BLOCK_SIZE for bank in banks for address in bank)
         fresh = self._read_blocks(blocks)
-        groups = []
+        groups: list[LinkGroup | None] = [None] * len(CHANNELS)
         for start, addresses in zip(starts, banks, strict=True):
             words = tuple(read_word(address, fresh) for address in addresses)
-            groups.extend(decode_link_bank(words, start) or (None,) * len(addresses))
+            bank = decode_link_bank(words, start)
+            if bank is not None:
+                groups[start:start + len(bank)] = bank
         return tuple(groups)
 
     def _discard_tcp_replies(self) -> None:

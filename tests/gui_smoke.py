@@ -14,7 +14,7 @@ from dsp408_controller.protocol import CHANNELS
 from dsp408_controller.ui import ControllerWindow
 from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, words as dynamics_words
 from tests.test_compact_meters import set_unlinked_crossovers
-from tests.test_link_groups import FIR_VERSIONS, set_classic_link_groups, set_fir_link_groups
+from tests.test_link_groups import FIR_VERSIONS, set_classic_link_groups, set_compact_link_groups, set_fir_link_groups
 from tests.test_mini_settings import mini_usb
 from tests.test_session import LoopbackDsp, SimulatedUsb
 from tests.test_tone import tone_fixture
@@ -394,6 +394,7 @@ def check_compact_meter_view():
                 set_unlinked_crossovers(peer.dsp, output_count)
                 peer.dsp.config_overrides[370] = pack("<H", 1)
                 peer.dsp.config_overrides[310] = pack("<HHBB", 170, 215, 10, 20)
+                peer.dsp.config_overrides[310 + 100 * (output_count - 1)] = pack("<HHBB", 170, 215, 10, 20)
                 peer.dsp.meter_overrides = {0: bytes.fromhex("35 3f 3b 35 3f 3a"), 12: bytes.fromhex("b4 3f cf"),
                                             36: b"\x01"}
                 app.host.set(peer.server_address[0])
@@ -419,6 +420,7 @@ def check_compact_meter_view():
                 editor = app.editor
                 assert editor.window.state() == "normal"
                 assert tuple(editor.channel.cget("values")) == tuple(names)
+                wait(root, lambda: editor.link_value.cget("text") == "Independent")
                 editor.channel.current(2)
                 editor.channel.event_generate("<<ComboboxSelected>>")
                 assert editor.index == 4
@@ -490,6 +492,18 @@ def check_compact_meter_view():
                 wait(root, lambda: matrix.rows[-1].mask == 3 and not app.change_pending)
                 assert [(command, args) for command, args in peer.dsp.requests if command in (0x3A, 0x41)] == [
                     (0x41, (output_count + 1, 1, 218, 0)), (0x3A, (output_count + 1, 3)),
+                ]
+                # Another controller links Out2 and the last physical output after the dialog opens.
+                editor.output_table.selection_set(str(last))
+                root.update()
+                assert editor.index == last
+                set_compact_link_groups(peer.dsp, output_count)
+                editor.filter_buttons[0].invoke()
+                wait(root, lambda: app.status_code[0] == "crossover_linked")
+                assert editor.link_value.cget("text") == f"Owner Out2 · Members Out2, Out{output_count}"
+                assert editor.filter_buttons[0].instate(("disabled",))
+                assert [(command, args) for command, args in peer.dsp.requests if command == 0x32] == [
+                    (0x32, (2, 170, 0, 15)),
                 ]
                 assert app.presets_button.winfo_manager() == ""
                 app.connect_button.invoke()
@@ -779,21 +793,33 @@ def check_link_groups(firmware):
             app.change_mode()
             app.connect_button.invoke()
             wait(root, app.channel_editor_available)
-            (set_fir_link_groups if firmware in FIR_VERSIONS else set_classic_link_groups)(usb.dsp)
+            if firmware.startswith(("DSP204", "DSP206")):
+                outputs = 4 if firmware.startswith("DSP204") else 6
+                set_compact_link_groups(usb.dsp, outputs)
+                first = "Owner InA · Members InA, InB"
+                last = outputs + 3
+                choices = ((4, "Independent"), (1, first), (last, f"Owner Out2 · Members Out2, Out{outputs}"))
+                german = f"Hauptkanal Out2 · Mitglieder Out2, Out{outputs}"
+                output_link = 494
+            else:
+                (set_fir_link_groups if firmware in FIR_VERSIONS else set_classic_link_groups)(usb.dsp)
+                first = "Owner InA · Members InA, InD"
+                choices = ((1, "Independent"), (3, first), (11, "Owner Out2 · Members Out2, Out8"))
+                german = "Hauptkanal Out2 · Mitglieder Out2, Out8"
+                output_link = 782
             app.editor_button.invoke()
             editor = app.editor
             wait(root, lambda: editor.link_value.cget("text").startswith("Owner"))
-            assert editor.link_value.cget("text") == "Owner InA · Members InA, InD"
-            for index, text in ((1, "Independent"), (3, "Owner InA · Members InA, InD"),
-                                (11, "Owner Out2 · Members Out2, Out8")):
-                editor.channel.current(index)
+            assert editor.link_value.cget("text") == first
+            for index, text in choices:
+                editor.channel.current(editor.channel_indices.index(index))
                 editor.channel.event_generate("<<ComboboxSelected>>")
                 root.update()
                 assert editor.link_value.cget("text") == text
             app.language_choice.set("Deutsch")
             app.change_language()
-            assert editor.link_value.cget("text") == "Hauptkanal Out2 · Mitglieder Out2, Out8"
-            usb.dsp.config_overrides[782] = pack("<H", 2)  # Leaves Out8 without an owner.
+            assert editor.link_value.cget("text") == german
+            usb.dsp.config_overrides[output_link] = pack("<H", 2)  # Leaves the last output without an owner.
             editor.link_button.invoke()
             wait(root, lambda: not editor.link_read_pending)
             assert editor.link_value.cget("text") == "Unbekannt"
@@ -807,7 +833,7 @@ def check_link_groups(firmware):
 
 def check_usb_channel_view():
     check_linked_crossover()
-    for firmware in ("DSP408 V0104", *FIR_VERSIONS):
+    for firmware in ("DSP408 V0104", "DSP408 V0104P", "DSP204 V0104", "DSP206 V0104P", *FIR_VERSIONS):
         check_link_groups(firmware)
         collect()
     for firmware, phase, address, index, q in (

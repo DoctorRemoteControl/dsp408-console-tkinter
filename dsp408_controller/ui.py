@@ -673,7 +673,8 @@ class ChannelEditor:
         self.polarity.configure(state="readonly" if polarity else "disabled")
         self.polarity_button.configure(state="normal" if polarity else "disabled")
         group = self.link_groups[self.index] if self.index >= 0 and self.link_groups else None
-        independent = firmware != CLASSIC_FIRMWARE or (group is not None and group.members == (self.index,))
+        guarded = firmware == CLASSIC_FIRMWARE or compact
+        independent = not guarded or (group is not None and group.members == (self.index,))
         for index, (mode, frequency, button) in enumerate(zip(self.modes, self.frequencies, self.filter_buttons)):
             can_write = crossover_editable and independent and self.pair is not None and self.pair[index].writable
             mode.configure(state="readonly" if can_write else "disabled")
@@ -724,7 +725,9 @@ class ChannelEditor:
                 owner=CHANNELS[group.owner], members=", ".join(CHANNELS[member] for member in group.members),
             )
         self.link_value.configure(text=controller.tr("link_group_reading") if self.link_read_pending else text)
-        locked = visible and controller.firmware.get() == CLASSIC_FIRMWARE and controller.mode.get() == "LAN" and (
+        firmware = controller.firmware.get()
+        guarded = firmware == CLASSIC_FIRMWARE or supports_compact_crossover(firmware)
+        locked = visible and guarded and controller.mode.get() == "LAN" and (
             group is None or len(group.members) != 1
         )
         self.lock_reason.configure(text=controller.tr("lock_unknown" if group is None else "lock_linked") if locked else "")
@@ -981,7 +984,7 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                     if exc.code not in ("crossover_changed", "crossover_linked", "scalar_changed", "scalar_linked", "unknown_setting"):
                         raise
                     status = exc.code
-                if status == "crossover_linked" and session.firmware == CLASSIC_FIRMWARE:
+                if status == "crossover_linked":
                     events.put(("crossover_links", session.read_link_groups()))
                 crossover_pass = value.selected_pass if isinstance(value, CrossoverEdit) else None
                 events.put(("changed", (index, parameter, crossover_pass, status,

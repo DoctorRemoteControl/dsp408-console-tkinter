@@ -22,7 +22,6 @@ FIR_FIRMWARE = "FIR408 V0113P"
 FIR_LINK_READ_ONLY_FIRMWARE = "FIR408 V0115P"
 CLASSIC_FIRMWARE = "DSP408 V0104"
 CLASSIC_READ_ONLY_FIRMWARE = "DSP408 V0104P"
-CHANNEL_LINK_FIRMWARES = (CLASSIC_FIRMWARE, FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE)
 MINI_FIRMWARE = ("4x4MINI V010", "4x4MINIPRO V010")
 MINI_CHANNEL_COUNT = 8
 MINI_RATIO_ADDRESSES = (170, 244, 318, 392)
@@ -104,6 +103,8 @@ COMPACT_METER_LAYOUTS = {
     "DSP206 V0104": _DSP206_METER_LAYOUT,
     "DSP206 V0104P": _DSP206_METER_LAYOUT,
 }
+CHANNEL_LINK_FIRMWARES = (CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, FIR_FIRMWARE,
+                          FIR_LINK_READ_ONLY_FIRMWARE, *COMPACT_METER_LAYOUTS)
 
 
 @dataclass(frozen=True)
@@ -371,7 +372,10 @@ def crossover_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
 
 
 def channel_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
-    gains = PROFILES[firmware].gain_addresses
+    if firmware in COMPACT_METER_LAYOUTS:
+        return compact_crossover_link_addresses(firmware, channel)
+    profile = CLASSIC_PROFILE if firmware == CLASSIC_READ_ONLY_FIRMWARE else PROFILES[firmware]
+    gains = profile.gain_addresses
     bank = gains[:FIRST_OUTPUT] if channel < FIRST_OUTPUT else gains[FIRST_OUTPUT:]
     # The 16-bit link word follows the gain, polarity, and delay words.
     return tuple(address + 6 for address in bank)

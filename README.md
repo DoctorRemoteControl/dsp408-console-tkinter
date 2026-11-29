@@ -31,8 +31,8 @@ LAN or USB. The dialog reads the settings when opened and offers a refresh.
 | DSP408 V0104 | Live meters, settings reads and supported edits, including checked test tone edits | Live meters and settings reads, including read-only test tone |
 | FIR408 V0113P | Live meters, channel link groups, settings reads and supported edits | Live meters, channel link groups and settings reads |
 | FIR408 V0115P | Live meters and read-only channel link groups | Live meters and read-only channel link groups |
-| DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
-| DSP408 V0104P | Live meters and read-only crossover, input gate, output compressor, limiter and test tone | Live meters and read-only crossover, input gate, output compressor, limiter and test tone |
+| DSP204 and DSP206 V0104 / V0104P | Live meters, channel link groups and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters, crossover reads and channel link groups |
+| DSP408 V0104P | Live meters and read-only crossover, channel link groups, input gate, output compressor, limiter and test tone | Live meters and read-only crossover, channel link groups, input gate, output compressor, limiter and test tone |
 | `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters and read-only settings, including the preset directory |
 
 DSP204 displays InA, InB and Out1–4. DSP206 displays InA, InB and Out1–6.
@@ -138,8 +138,9 @@ they match the editor's starting values. If the DSP has changed, the
 editor displays the current values for review. Each crossover write
 verifies both filters from the DSP. DSP408 V0104 crossover edits require
 an unlinked target and verify that every link setting in its input or output
-bank is identical after the write. Opening **Channel settings** on DSP408
-V0104 or FIR408 V0113P/V0115P reads the link groups. On DSP408 V0104,
+bank is identical after the write. Opening **Channel settings** on DSP204,
+DSP206 and DSP408 V0104/V0104P or FIR408 V0113P/V0115P reads the link groups
+over LAN or USB. On DSP408 V0104, DSP204 and DSP206 over LAN,
 linked and unconfirmed channels show the reason
 that crossover editing is locked. **Read links** refreshes both banks. If
 another controller links the channel after opening, the pre-write check
