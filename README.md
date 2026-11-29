@@ -16,12 +16,48 @@ DSP408 V0104P opens in read-only meter mode over LAN or USB. It shows
 live levels, CLIP and the panel LIMIT indicator. The ratio and threshold
 words used for LIMIT are read at connection time.
 
-DSP204 and DSP206 V0104 and V0104P open the same read-only meter mode
-over LAN or USB. DSP204 displays InA, InB and Out1–4, and DSP206 displays
-InA, InB and Out1–6. The app reads only the settings blocks containing the
-output ratio and threshold words used by LIMIT. Reconnecting refreshes
-those values. If the packed meter value straddles the native CLIP
-threshold, the channel shows `CLIP?`.
+## Firmware support
+
+| Firmware | LAN | Linux USB HID |
+| --- | --- | --- |
+| DSP408 V0104 | Live meters, settings reads and supported edits | Live meters and settings reads |
+| FIR408 V0113P | Live meters, settings reads and supported edits | Live meters and settings reads |
+| DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
+| DSP408 V0104P | Live meters | Live meters |
+| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters |
+
+DSP204 displays InA, InB and Out1–4. DSP206 displays InA, InB and Out1–6.
+Connecting and reading or editing the output dynamics records refreshes
+the ratio and threshold words used for LIMIT.
+If the packed meter value straddles the native CLIP threshold, the channel
+shows `CLIP?`. **Channel settings** shows the
+stored high-pass and low-pass filters over LAN and USB. Over LAN you can
+edit either pass on an unlinked channel. Each edit checks the stored
+pair and the link settings before the write and verifies them after the
+DSP acknowledges it. Over LAN, the channel table provides gain and mute,
+and **Channel settings** provides delay. These edits require an unlinked
+channel and verify the stored fields after the DSP acknowledgment.
+Over LAN, **Parametric EQ** shows eight bands for each input and nine for
+each output. Edit individual bands on unlinked channels. The PEQ dialog
+shows the channel-wide bypass state alongside individual band bypass.
+PEQ gain is truncated toward zero in 0.1 dB steps.
+The LAN routing matrix shows InA and InB and the detected model's physical
+outputs. Route and crosspoint gain changes affect the selected output,
+including when that output is linked.
+The LAN dynamics dialogs cover **Input gates** for InA and InB and
+**Output compressors** and **Limiters** for each physical output. Threshold
+uses 0.5 dB steps. Each edit requires an unlinked target and checks the full
+gate record or both output dynamics records and their bank's link words
+before and after the write. The compact limiter has a fixed ratio.
+
+Over LAN, open **Test tone** to read or change the global source on DSP204
+and DSP206 V0104 and V0104P. Choose **Analog input** to turn off the
+generator, or select pink noise, white noise or sine. The sine menu has
+31 frequencies from 20 Hz to 20 kHz. A source-only change preserves the
+frequency read immediately before the write. If the stored frequency is
+unknown, choose analog to reset it to 20 Hz or choose sine and select a
+frequency. The app checks both stored values after the DSP acknowledges
+the change. Reconnect if confirmation fails.
 
 The Mini and Mini Pro firmware IDs `4x4MINI V010` and `4x4MINIPRO V010`
 open the read-only meter view over USB. The view displays four inputs and
@@ -87,12 +123,12 @@ complete band record and its bypass bit after the DSP acknowledges the write.
 Q values are displayed using a formula. Saving other fields preserves the
 DSP's original Q selector when the displayed Q is left unchanged.
 
-Open **Routing matrix** to see the four inputs feeding each output and
+Open **Routing matrix** to see the physical inputs feeding each output and
 their crosspoint gains. On LAN, select an output to apply its complete
 input assignment or change the gain of one input (−60 to 0 dB). The DSP408
 V0104 follows the documented editor's truncation. The FIR408 follows the
 OpenWrt controller's nearest-step gain rounding. USB displays the matrix
-in read-only mode. The app compares the full row before writing and checks
+in read-only mode on DSP408 V0104 and FIR408 V0113P. The app compares the full row before writing and checks
 the changed value and the other row values after the ACK.
 
 Open **Input gates** to view threshold, attack, release and hold for
@@ -173,8 +209,9 @@ InB or Out8 on FIR408 V0113P over LAN. The save dialog opens after all
 with enough precision to recover each original Float32 value. Longer
 filters are represented by their first 512 coefficients.
 
-Crossovers are available on DSP408 V0104 inputs and outputs and FIR408 V0113P
-outputs. USB reads only the configuration blocks needed for the displayed
+Over USB, **Channel settings** shows crossovers on every physical DSP204 and
+DSP206 V0104 or V0104P channel, DSP408 V0104 inputs and outputs, and FIR408
+V0113P outputs. USB reads the configuration blocks needed for the displayed
 settings and uses the device's physical channel IDs.
 
 ## Development
@@ -185,12 +222,13 @@ settings and uses the device's physical channel IDs.
 GitHub Actions runs both commands on Ubuntu.
 [Verification workflow](.github/workflows/verify.yml)
 
-The suite uses simulated devices to exercise DSP408 V0104 and FIR408 V0113P
-settings and edits, the read-only meter profiles, late meter recovery, and
-USB reports. The GUI smoke test exercises gain, mute, timing, crossovers,
-FIR coefficient export and read-only metering.
-Read-only LAN access was tested on a physical DSP408 V0104. Physical write
-and USB session tests are pending.
+The suite uses simulated devices to exercise settings, edits, late meter
+recovery and USB reports. The GUI smoke test covers gain, mute, timing,
+crossovers, test tone, FIR coefficient export and read-only metering. DSP204
+and DSP206 LAN crossover, dynamics and test tone edits also passed loopbacks
+against the original V0104 and V0104P ARM firmware. Physical LAN reads were
+tested on a DSP408 V0104.
+Physical write and USB session tests are pending.
 
 The firmware layouts, meter calculations and Linux USB checks follow
 DSP408-OpenWrt. The direct LAN startup follows the existing DSP408 Desktop

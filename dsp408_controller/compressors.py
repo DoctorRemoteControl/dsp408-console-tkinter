@@ -1,14 +1,14 @@
 """Classic output and FIR input compressor records."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from struct import Struct
 
-from .limiters import RATIO_LABELS
+from .limiters import RATIO_LABELS, limiter_indices
 from .protocol import (
-    BLOCK_SIZE, CHANNELS, CLASSIC_OUTPUT_COMPRESSOR_ADDRESS, CLASSIC_OUTPUT_RECORD_STRIDE,
-    FIR_FIRMWARE, FIRST_OUTPUT, DspError,
-    _read_field, crossover_frequency_word, frequency_hz,
+    BLOCK_SIZE, CLASSIC_OUTPUT_COMPRESSOR_ADDRESS, CLASSIC_OUTPUT_RECORD_STRIDE,
+    COMPACT_METER_LAYOUTS, COMPACT_OUTPUT_DYNAMICS_SIZE, FIR_FIRMWARE, FIRST_OUTPUT, DspError,
+    _read_field, compact_output_dynamics_address, crossover_frequency_word, frequency_hz,
 )
 
 CLASSIC_RECORD = Struct("<5H")
@@ -37,6 +37,7 @@ class CompressorState:
     frequency_raw: int | None = None
     context: int | None = None
     type_index: int | None = None
+    revision: bytes | None = None
 
     @property
     def values(self) -> CompressorValues:
@@ -58,12 +59,14 @@ class CompressorState:
 
 
 def compressor_indices(firmware: str) -> range:
-    return range(FIRST_OUTPUT) if firmware == FIR_FIRMWARE else range(FIRST_OUTPUT, len(CHANNELS))
+    return range(FIRST_OUTPUT) if firmware == FIR_FIRMWARE else limiter_indices(firmware)
 
 
 def compressor_location(firmware: str, index: int) -> tuple[int, Struct]:
     if firmware == FIR_FIRMWARE:
         return 128 + 138 * index, FIR_RECORD
+    if firmware in COMPACT_METER_LAYOUTS:
+        return compact_output_dynamics_address(index), CLASSIC_RECORD
     return CLASSIC_OUTPUT_COMPRESSOR_ADDRESS + CLASSIC_OUTPUT_RECORD_STRIDE * (index - FIRST_OUTPUT), CLASSIC_RECORD
 
 
@@ -78,14 +81,15 @@ def compressor_blocks(firmware: str, index: int | None = None) -> tuple[int, ...
 
 def decode_compressor(firmware: str, index: int, blocks: dict[int, bytes]) -> CompressorState | None:
     address, shape = compressor_location(firmware, index)
-    record = _read_field(address, shape.size, blocks)
+    compact = firmware in COMPACT_METER_LAYOUTS
+    record = _read_field(address, COMPACT_OUTPUT_DYNAMICS_SIZE if compact else shape.size, blocks)
     if record is None:
         return None
-    state = CompressorState(*shape.unpack(record))
+    state = CompressorState(*shape.unpack_from(record))
     if (state.attack_raw >= 999 or not 9 <= state.release_raw < 3000 or state.threshold_raw > 220
             or (state.frequency_raw is not None and state.frequency_raw > 300)):
         return None
-    return state
+    return replace(state, revision=record) if compact else state
 
 
 def encode_compressor(firmware: str, values: CompressorValues, baseline: CompressorState) -> CompressorState:

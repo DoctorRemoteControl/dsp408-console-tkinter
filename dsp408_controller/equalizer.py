@@ -5,7 +5,7 @@ from math import log
 from struct import pack, unpack
 
 from .protocol import (
-    BLOCK_SIZE, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field,
+    BLOCK_SIZE, COMPACT_METER_LAYOUTS, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field,
     crossover_frequency_word, frequency_hz,
 )
 
@@ -33,6 +33,7 @@ class PeqBand:
     q_raw: int
     type_raw: int
     bypassed: bool
+    global_bypassed: bool | None = None
 
     @property
     def gain_db(self) -> float:
@@ -59,7 +60,21 @@ def peq_band_count(channel: int) -> int:
     return 8 if channel < FIRST_OUTPUT else 9
 
 
+def supports_compact_peq(firmware: str) -> bool:
+    return firmware in COMPACT_METER_LAYOUTS
+
+
+def compact_peq_global_address(firmware: str) -> int:
+    return 718 if COMPACT_METER_LAYOUTS[firmware].output_count == 4 else 922
+
+
 def peq_locations(firmware: str, channel: int) -> tuple[int, int]:
+    if supports_compact_peq(firmware):
+        input_channel = channel < FIRST_OUTPUT
+        base = 94 + 140 * channel if input_channel else 316 + 100 * (channel - FIRST_OUTPUT)
+        selector = channel if input_channel else channel - 2
+        mask_base = 700 if COMPACT_METER_LAYOUTS[firmware].output_count == 4 else 900
+        return base, mask_base + 2 * selector
     if firmware == FIR_FIRMWARE:
         base = 80 + 138 * channel if channel < FIRST_OUTPUT else 604 + 108 * (channel - FIRST_OUTPUT)
         return base, 1436 + 2 * channel
@@ -73,6 +88,9 @@ def peq_blocks(firmware: str, channel: int, band: int | None = None) -> tuple[in
     last = first + (1 if band is not None else peq_band_count(channel)) * RECORD_SIZE - 1
     blocks = set(range(first // BLOCK_SIZE, last // BLOCK_SIZE + 1))
     blocks.update((mask // BLOCK_SIZE, (mask + 1) // BLOCK_SIZE))
+    if supports_compact_peq(firmware):
+        global_address = compact_peq_global_address(firmware)
+        blocks.update((global_address // BLOCK_SIZE, (global_address + 3) // BLOCK_SIZE))
     return tuple(sorted(blocks))
 
 
@@ -85,10 +103,41 @@ def decode_peq_band(firmware: str, channel: int, band: int, blocks: dict[int, by
     gain, frequency, q, filter_type = unpack("<HHBB", record)
     if gain > 240 or frequency > 300 or q > MAX_Q_SELECTOR or filter_type >= len(FILTER_TYPES):
         return None
-    return PeqBand(gain, frequency, q, filter_type, bool(int.from_bytes(mask, "little") & (1 << band)))
+    global_bypassed = None
+    if supports_compact_peq(firmware):
+        output = channel >= FIRST_OUTPUT
+        global_address = compact_peq_global_address(firmware) + 2 * output
+        global_mask = _read_field(global_address, 2, blocks)
+        if global_mask is None:
+            return None
+        bit = 1 << (channel - FIRST_OUTPUT if output else channel)
+        global_bypassed = bool(int.from_bytes(global_mask, "little") & bit)
+    return PeqBand(gain, frequency, q, filter_type, bool(int.from_bytes(mask, "little") & (1 << band)), global_bypassed)
 
 
-def encode_peq_band(values: PeqValues, baseline: PeqBand) -> PeqBand:
+def compact_peq_state(firmware: str, channel: int, blocks: dict[int, bytes]) -> bytes | None:
+    base, mask_address = peq_locations(firmware, channel)
+    records = _read_field(base, peq_band_count(channel) * RECORD_SIZE, blocks)
+    mask = _read_field(mask_address, 2, blocks)
+    global_masks = _read_field(compact_peq_global_address(firmware), 4, blocks)
+    if records is None or mask is None or global_masks is None:
+        return None
+    return records + mask + global_masks
+
+
+def compact_peq_expected(before: bytes, band: int, target: PeqBand) -> bytes:
+    expected = bytearray(before)
+    address = band * RECORD_SIZE
+    expected[address:address + RECORD_SIZE] = bytes(target.write_args(band)[1:-1])
+    mask_offset = len(before) - 6
+    mask = int.from_bytes(before[mask_offset:mask_offset + 2], "little")
+    bit = 1 << band
+    mask = mask | bit if target.bypassed else mask & ~bit
+    expected[mask_offset:mask_offset + 2] = mask.to_bytes(2, "little")
+    return bytes(expected)
+
+
+def encode_peq_band(values: PeqValues, baseline: PeqBand, *, compact: bool = False) -> PeqBand:
     if (type(values.gain_db) not in (int, float) or not -12 <= values.gain_db <= 12
             or type(values.q) not in (int, float) or not MIN_Q <= values.q <= MAX_Q
             or values.filter_type not in FILTER_TYPES or type(values.bypassed) is not bool):
@@ -97,9 +146,13 @@ def encode_peq_band(values: PeqValues, baseline: PeqBand) -> PeqBand:
         frequency = baseline.frequency_raw
     else:
         frequency = crossover_frequency_word(values.frequency_hz)
-    gain_position = (values.gain_db + 12) * 10
-    gain = int(gain_position)
-    gain += gain_position - gain >= 0.5
+    if compact:
+        # The compact editor truncates the signed tenths before adding the offset.
+        gain = int(values.gain_db * 10) + 120
+    else:
+        gain_position = (values.gain_db + 12) * 10
+        gain = int(gain_position)
+        gain += gain_position - gain >= 0.5
     q = baseline.q_raw
     if values.q != baseline.q:
         position = log(MAX_Q / values.q) / log(Q_STEP)

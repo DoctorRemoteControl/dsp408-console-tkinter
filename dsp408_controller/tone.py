@@ -1,0 +1,22 @@
+"""Compact DSP global source and stored sine frequency."""
+
+from dataclasses import dataclass
+
+ANALOG_SOURCE = 0
+SINE_SOURCE = 3
+SINE_FREQUENCIES_HZ = (
+    20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630,
+    800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
+)
+
+
+@dataclass(frozen=True)
+class TestToneState:
+    source_raw: int
+    sine_selector: int
+
+    @property
+    def frequency_hz(self) -> int | float | None:
+        if 0 <= self.sine_selector < len(SINE_FREQUENCIES_HZ):
+            return SINE_FREQUENCIES_HZ[self.sine_selector]
+        return None

@@ -73,7 +73,7 @@ class LimiterEditor:
         self.render_rows()
 
     def show(self):
-        if not self.controller.can_request_settings():
+        if not self.controller.can_request_dynamics():
             return
         if self.window.state() == "withdrawn":
             self.window.deiconify()
@@ -92,7 +92,7 @@ class LimiterEditor:
         self.load_row()
 
     def read(self):
-        if self.window.state() == "withdrawn" or not self.controller.can_request_settings():
+        if self.window.state() == "withdrawn" or not self.controller.can_request_dynamics():
             return
         self.clear()
         self.controller.queue_edit((FIRST_OUTPUT, "limiter_read", None))
@@ -101,6 +101,7 @@ class LimiterEditor:
         if self.window.state() == "withdrawn":
             return
         self.rows = rows
+        self.table.configure(height=len(rows))
         self.render_rows()
         first = next((index for index, row in enumerate(rows, FIRST_OUTPUT) if row is not None), None)
         if first is not None:
@@ -173,7 +174,7 @@ class LimiterEditor:
         controller = self.controller
         row = self.active_row()
         fir = controller.firmware.get() == FIR_FIRMWARE
-        self.refresh.configure(state="normal" if controller.can_request_settings() else "disabled")
+        self.refresh.configure(state="normal" if controller.can_request_dynamics() else "disabled")
         if fir:
             self.ratio.grid()
             self.ratio_label.grid()
@@ -187,7 +188,7 @@ class LimiterEditor:
             self.form.grid()
         else:
             self.form.grid_remove()
-        editable = not usb and controller.can_edit() and self.target_selected() and row is not None and row.writable
+        editable = not usb and controller.can_edit_dynamics() and self.target_selected() and row is not None and row.writable
         for widget in (*self.entries, self.apply_button):
             widget.configure(state="normal" if editable else "disabled")
         self.ratio.configure(state="readonly" if editable and fir else "disabled")

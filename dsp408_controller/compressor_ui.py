@@ -91,7 +91,7 @@ class CompressorEditor:
         self.render_rows()
 
     def show(self):
-        if not self.controller.can_request_settings():
+        if not self.controller.can_request_dynamics():
             return
         if self.window.state() == "withdrawn":
             self.window.deiconify()
@@ -110,7 +110,7 @@ class CompressorEditor:
         self.load_row()
 
     def read(self):
-        if self.window.state() == "withdrawn" or not self.controller.can_request_settings():
+        if self.window.state() == "withdrawn" or not self.controller.can_request_dynamics():
             return
         self.clear()
         index = compressor_indices(self.controller.firmware.get()).start
@@ -196,7 +196,7 @@ class CompressorEditor:
         usb = controller.mode.get() == "USB"
         row = self.active_row()
         self.window.title(self.title())
-        self.refresh.configure(state="normal" if controller.can_request_settings() else "disabled")
+        self.refresh.configure(state="normal" if controller.can_request_dynamics() else "disabled")
         fir_widgets = (self.frequency_label, self.entries[-1], self.type_label, self.type_field)
         for widget in fir_widgets:
             if self.is_fir():
@@ -210,7 +210,7 @@ class CompressorEditor:
         self.note.set(controller.tr("read_only") if usb else
                       controller.tr("compressor_unavailable") if row is None and self.rows else
                       controller.tr("limiter_outside_range") if row is not None and not row.writable else "")
-        editable = not usb and controller.can_edit() and self.target_selected() and row is not None and row.writable
+        editable = not usb and controller.can_edit_dynamics() and self.target_selected() and row is not None and row.writable
         for widget in (*self.entries, self.apply_button):
             widget.configure(state="normal" if editable else "disabled")
         self.ratio.configure(state="readonly" if editable else "disabled")

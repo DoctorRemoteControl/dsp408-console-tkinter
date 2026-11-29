@@ -1,11 +1,11 @@
-"""Tk view for the four-by-eight routing matrix."""
+"""Tk routing matrix view for the physical channel roster."""
 
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import ttk
 
 from .protocol import CHANNELS, FIRST_OUTPUT, DspError
-from .routing import MatrixRow, matrix_gain_word
+from .routing import MatrixRow, matrix_gain_word, matrix_input_count, supports_compact_matrix
 from .widgets import Combobox
 
 
@@ -71,9 +71,13 @@ class RoutingEditor:
         ttk.Label(panel, textvariable=controller.status, wraplength=540).grid(
             row=4, column=0, sticky="w", pady=(8, 0),
         )
+        self.invalid_rows = controller.label(panel, "matrix_invalid_rows", "Firmware.TLabel")
+        self.invalid_rows.grid(row=5, column=0, sticky="w", pady=(4, 0))
+        self.invalid_rows.grid_remove()
         self.rows: tuple[MatrixRow | None, ...] = ()
         self.output: int | None = None
         self.gain_input = 0
+        self.input_count = FIRST_OUTPUT
 
     def add_apply(self, row, command):
         button = ttk.Button(self.form, command=command)
@@ -87,8 +91,17 @@ class RoutingEditor:
         self.render_rows()
 
     def show(self):
-        if not self.controller.can_request_settings():
+        if not self.controller.can_request_matrix():
             return
+        self.input_count = matrix_input_count(self.controller.firmware.get())
+        inputs = CHANNELS[:self.input_count]
+        self.table.configure(displaycolumns=("output", *inputs))
+        self.input.configure(values=inputs)
+        if self.gain_input >= self.input_count:
+            self.gain_input = 0
+        self.input.current(self.gain_input)
+        for index, button in enumerate(self.route_buttons):
+            self.controller._show_cell(button, index < self.input_count)
         if self.window.state() == "withdrawn":
             self.window.deiconify()
             self.read()
@@ -106,7 +119,7 @@ class RoutingEditor:
         self.load_row()
 
     def read(self):
-        if self.window.state() == "withdrawn" or not self.controller.can_request_settings():
+        if self.window.state() == "withdrawn" or not self.controller.can_request_matrix():
             return
         self.clear_rows()
         self.controller.queue_edit((FIRST_OUTPUT, "matrix_read", None))
@@ -137,12 +150,14 @@ class RoutingEditor:
                 self.load_gain(actual)
 
     def render_rows(self):
+        show_invalid = supports_compact_matrix(self.controller.firmware.get()) and any(row is None for row in self.rows)
+        self.controller._show_cell(self.invalid_rows, show_invalid)
         if not self.rows:
             self.table.delete(*self.table.get_children())
             return
         for index, row in enumerate(self.rows, FIRST_OUTPUT):
             if row is None:
-                cells = ("—",) * FIRST_OUTPUT
+                cells = ("—",) * self.input_count
             else:
                 cells = tuple(
                     f"{self.controller.tr('enabled' if row.routes_input(input_index) else 'disabled')} · "
@@ -181,23 +196,23 @@ class RoutingEditor:
         self.gain.set(value)
 
     def select_input(self):
-        if not self.controller.can_edit():
+        if not self.controller.can_edit_matrix():
             self.input.current(self.gain_input)
-        elif self.input.current() >= 0:
+        elif 0 <= self.input.current() < self.input_count:
             self.gain_input = self.input.current()
             self.load_gain(self.active_row())
         self.update_controls()
 
     def update_controls(self):
         controller = self.controller
-        self.refresh.configure(state="normal" if controller.can_request_settings() else "disabled")
+        self.refresh.configure(state="normal" if controller.can_request_matrix() else "disabled")
         if controller.mode.get() == "USB":
             self.form.grid_remove()
             self.read_only.grid()
         else:
             self.form.grid()
             self.read_only.grid_remove()
-        enabled = controller.can_edit() and self.active_row() is not None and self.target_selected()
+        enabled = controller.can_edit_matrix() and self.active_row() is not None and self.target_selected()
         for widget in (*self.route_buttons, self.route_apply, self.gain_entry):
             widget.configure(state="normal" if enabled else "disabled")
         self.input.configure(state="readonly" if enabled else "disabled")
@@ -210,7 +225,7 @@ class RoutingEditor:
     def apply_route(self):
         if self.route_apply.instate(("disabled",)) or not self.target_selected():
             return
-        mask = sum(1 << index for index, variable in enumerate(self.route_values) if variable.get())
+        mask = sum(1 << index for index, variable in enumerate(self.route_values[:self.input_count]) if variable.get())
         self.controller.queue_edit((self.output, "matrix_write", MatrixEdit(self.active_row(), mask)))
 
     def apply_gain(self):

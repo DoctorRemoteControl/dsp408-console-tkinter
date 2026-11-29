@@ -6,7 +6,8 @@ from struct import pack, unpack
 
 from .protocol import (
     BLOCK_SIZE, CHANNELS, CLASSIC_OUTPUT_LIMITER_ADDRESS, CLASSIC_OUTPUT_RECORD_STRIDE,
-    FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field,
+    COMPACT_METER_LAYOUTS, COMPACT_OUTPUT_DYNAMICS_SIZE, FIR_FIRMWARE, FIRST_OUTPUT,
+    DspError, _read_field, compact_output_dynamics_address,
 )
 
 RATIO_LABELS = ("1:1.0", "1:1.1", "1:1.3", "1:1.5", "1:1.7", "1:2.0", "1:2.5", "1:3.0",
@@ -29,6 +30,7 @@ class LimiterState:
     release_raw: int
     knee_raw: int
     threshold_raw: int
+    revision: bytes | None = None
 
     @property
     def values(self) -> LimiterValues:
@@ -50,11 +52,18 @@ def limiter_location(firmware: str, output: int) -> tuple[int, int]:
     slot = output - FIRST_OUTPUT
     if firmware == FIR_FIRMWARE:
         return 658 + 108 * slot, 10
+    if firmware in COMPACT_METER_LAYOUTS:
+        return compact_output_dynamics_address(output) + 10, 8
     return CLASSIC_OUTPUT_LIMITER_ADDRESS + CLASSIC_OUTPUT_RECORD_STRIDE * slot, 8
 
 
+def limiter_indices(firmware: str) -> range:
+    compact = COMPACT_METER_LAYOUTS.get(firmware)
+    return range(FIRST_OUTPUT, FIRST_OUTPUT + compact.output_count if compact else len(CHANNELS))
+
+
 def limiter_blocks(firmware: str, output: int | None = None) -> tuple[int, ...]:
-    outputs = range(FIRST_OUTPUT, len(CHANNELS)) if output is None else (output,)
+    outputs = limiter_indices(firmware) if output is None else (output,)
     blocks = set()
     for index in outputs:
         address, size = limiter_location(firmware, index)
@@ -64,14 +73,21 @@ def limiter_blocks(firmware: str, output: int | None = None) -> tuple[int, ...]:
 
 def decode_limiter(firmware: str, output: int, blocks: dict[int, bytes]) -> LimiterState | None:
     address, size = limiter_location(firmware, output)
-    record = _read_field(address, size, blocks)
+    revision = None
+    if firmware in COMPACT_METER_LAYOUTS:
+        revision = _read_field(compact_output_dynamics_address(output), COMPACT_OUTPUT_DYNAMICS_SIZE, blocks)
+        if revision is None:
+            return None
+        record = revision[-size:]
+    else:
+        record = _read_field(address, size, blocks)
     if record is None:
         return None
     words = unpack(f"<{size // 2}H", record)
     attack, release, knee, threshold = words[-4:]
     if attack >= 999 or not 9 <= release < 3000 or threshold > 220:
         return None
-    return LimiterState(words[0] if size == 10 else None, attack, release, knee, threshold)
+    return LimiterState(words[0] if size == 10 else None, attack, release, knee, threshold, revision)
 
 
 def encode_limiter(firmware: str, values: LimiterValues) -> LimiterState:

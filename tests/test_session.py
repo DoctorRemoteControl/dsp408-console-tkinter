@@ -90,7 +90,12 @@ class SimulatedDsp:
             index, = args
             if self.received_write and self.write_result == "no-readback" and index in self.failed_readback_blocks:
                 return None
-            block = bytearray(6 if index == 31 else 48 if index == 28 and not self.fir else 50)
+            size = 6 if index == 31 else 48 if index == 28 and not self.fir else 50
+            if self.firmware.startswith("DSP204 V0104") and index == 14:
+                size = 24
+            elif self.firmware.startswith("DSP206 V0104") and index == 18:
+                size = 28
+            block = bytearray(size)
             if index == 28:
                 gain = 24 if self.fir else 0
                 block[gain:gain + 2] = self.out8_raw.to_bytes(2, "little")
@@ -101,6 +106,26 @@ class SimulatedDsp:
                 if start < end:
                     block[start - index * 50:end - index * 50] = value[start - address:end - address]
             return reply(0x24, bytes((index,)) + block)
+        if command in (0x34, 0x35, 0x38) and self.firmware in (
+            "DSP204 V0104", "DSP204 V0104P", "DSP206 V0104", "DSP206 V0104P",
+        ):
+            self.received_write = True
+            selector, *value = args
+            if command == 0x35:
+                start = (696 if self.firmware.startswith("DSP204") else 896) + 2 * (selector >= 2)
+                mask = 1 << (selector if selector < 2 else selector - 2)
+                word = int.from_bytes(self.config_overrides.get(start, bytes(2)), "little")
+                word = word | mask if value[0] else word & ~mask
+                if self.write_result == "compact-mute-mismatch":
+                    word ^= 0x8000
+                self.config_overrides[start] = struct.pack("<H", word)
+            else:
+                start = 148 + 140 * selector if selector < 2 else 388 + 100 * (selector - 2)
+                record = bytearray(self.config_overrides.get(start, bytes(6)))
+                offset = 4 if command == 0x38 else 0
+                record[offset:offset + 2] = bytes(value)
+                self.config_overrides[start] = bytes(record)
+            return None if self.write_result == "no-ack" else reply(1)
         if command in (0x34, 0x35):
             self.received_write = True
             if args[0] != 11:
@@ -111,6 +136,32 @@ class SimulatedDsp:
                 else:
                     self.out8_muted = bool(args[1])
             return None if self.write_result == "no-ack" else reply(1)
+        if command == 0x33 and self.firmware.startswith(("DSP204 V0104", "DSP206 V0104")):
+            self.received_write = True
+            selector, band, *data = args
+            input_channel = selector < 2
+            base = 94 + 140 * selector if input_channel else 316 + 100 * (selector - 2)
+            small = self.firmware.startswith("DSP204")
+            mask_address = (700 if small else 900) + 2 * selector
+            mask = int.from_bytes(self.config_overrides.get(mask_address, bytes(2)), "little")
+            fault = self.write_result
+            if fault != "mismatch":
+                self.config_overrides[base + 6 * band] = bytes(data[:6])
+                bit = 1 << band
+                mask = mask | bit if data[6] else mask & ~bit
+                if fault == "compact-peq-mask":
+                    mask ^= 0x8000
+                self.config_overrides[mask_address] = struct.pack("<H", mask)
+            if fault == "compact-peq-global":
+                address = 718 if small else 922
+                wrong = bytearray(self.config_overrides[address])
+                wrong[0] ^= 0x01
+                self.config_overrides[address] = bytes(wrong)
+            elif fault == "compact-peq-record":
+                self.config_overrides[base + 48] = struct.pack("<HHBB", 120, 170, 35, 0)
+            elif fault == "compact-peq-link":
+                self.config_overrides[394] = struct.pack("<H", 0x100 | 1)
+            return None if fault == "no-ack" else reply(1)
         if command == 0x33:
             self.received_write = True
             channel, band, *data = args
@@ -148,6 +199,24 @@ class SimulatedDsp:
             if self.write_result != "mismatch":
                 self.config_overrides[address] = bytes(record)
             return None if self.write_result == "no-ack" else reply(1)
+        if command in (0x3A, 0x41) and self.firmware.startswith(("DSP204 V0104", "DSP206 V0104")):
+            self.received_write = True
+            selector, *value = args
+            address = 304 + 100 * (selector - 2)
+            record = bytearray(self.config_overrides.get(address, bytes(6)))
+            if command == 0x3A:
+                record[:2] = bytes((value[0], 0))
+            else:
+                offset = 2 + 2 * value[0]
+                record[offset:offset + 2] = bytes(value[1:])
+            if self.write_result == "paired-mismatch":
+                record[2] ^= 1
+            elif self.write_result == "compact-matrix-links":
+                owner = bytearray(self.config_overrides[394])
+                owner[1] ^= 1
+                self.config_overrides[394] = bytes(owner)
+            self.config_overrides[address] = bytes(record)
+            return reply(1)
         if command in (0x3A, 0x41):
             self.received_write = True
             channel, *data = args
@@ -177,6 +246,9 @@ class SimulatedDsp:
             else:
                 if self.fir:
                     start, size = 588 + 108 * (channel - 4), 8
+                elif self.firmware in ("DSP204 V0104", "DSP204 V0104P", "DSP206 V0104", "DSP206 V0104P"):
+                    start = 142 + 140 * channel if channel < 2 else 310 + 100 * (channel - 2)
+                    size = 6
                 elif channel < 4:
                     start, size = 142 + 140 * channel, 6
                 else:

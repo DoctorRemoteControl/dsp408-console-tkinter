@@ -89,3 +89,80 @@ class MatrixTests(unittest.TestCase):
                 self.assertEqual(peer.dsp.requests.count((0x3A, (6, 15))), 1)
                 with self.assertRaisesRegex(DspError, "reconnect_required"):
                     session.read_matrix()
+
+
+class CompactMatrixTests(unittest.TestCase):
+    def prepare(self, peer, outputs):
+        from tests.test_compact_meters import set_unlinked_crossovers
+
+        set_unlinked_crossovers(peer.dsp, outputs)
+        for output in range(outputs):
+            peer.dsp.config_overrides[304 + 100 * output] = pack("<3H", 1, 80, 280)
+        peer.dsp.config_overrides[394] = pack("<H", 1 | (1 << (outputs - 1)))
+        peer.dsp.config_overrides[394 + 100 * (outputs - 1)] = pack("<H", 0)
+
+    def test_lan_matrix_preserves_linked_companions_on_owner_and_follower_writes(self):
+        for firmware, outputs in (("DSP204 V0104", 4), ("DSP204 V0104P", 4),
+                                  ("DSP206 V0104", 6), ("DSP206 V0104P", 6)):
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
+                self.prepare(peer, outputs)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    last = outputs + 3
+                    marker = len(peer.dsp.requests)
+                    matrix = session.read_matrix()
+                    self.assertEqual(len(matrix), outputs)
+                    self.assertEqual(matrix[-1].gains_db, (-20, 0))
+                    self.assertEqual(peer.dsp.requests[marker:], [(0x27, (6 + 2 * i,)) for i in range(outputs)])
+                    status, follower = session.set_matrix_gain(last, 1, -6.29, matrix[-1])
+                    self.assertEqual((status, follower.mask, follower.gains_raw), ("verified", 1, (80, 218)))
+                    self.assertEqual(peer.dsp.config_overrides[304], pack("<3H", 1, 80, 280))
+                    status, owner = session.set_route(4, 3, matrix[0])
+                    self.assertEqual((status, owner.mask, owner.gains_raw), ("verified", 3, (80, 280)))
+                    self.assertEqual(session.read_matrix()[-1], follower)
+                    for index in (0, 3, last + 1):
+                        with self.assertRaisesRegex(DspError, "invalid_matrix_output"):
+                            session.set_route(index, 2, owner)
+                    with self.assertRaisesRegex(DspError, "invalid_route_mask"):
+                        session.set_route(4, 4, owner)
+                    with self.assertRaisesRegex(DspError, "invalid_matrix_input"):
+                        session.set_matrix_gain(4, 2, -6, owner)
+                    self.assertEqual([request for request in peer.dsp.requests if request[0] in (0x3A, 0x41)],
+                                     [(0x41, (outputs + 1, 1, 218, 0)), (0x3A, (2, 3))])
+
+    def test_reserved_raw_bits_and_stale_companion_skip_writes(self):
+        with LoopbackDsp("DSP204 V0104") as peer:
+            self.prepare(peer, 4)
+            with TcpLink.open(*peer.server_address) as link:
+                session = DspSession(link)
+                before = session.read_matrix()[0]
+                peer.dsp.config_overrides[304] = pack("<3H", 1, 80, 279)
+                status, fresh = session.set_route(4, 3, before)
+                self.assertEqual((status, fresh.gains_raw), ("stale", (80, 279)))
+                peer.dsp.config_overrides[304] = pack("<3H", 0x8001, 80, 279)
+                self.assertIsNone(session.read_matrix()[0])
+                self.assertEqual(session.set_route(4, 3, fresh), ("stale", None))
+                self.assertFalse(peer.dsp.received_write)
+
+    def test_link_change_or_row_mismatch_after_ack_requires_reconnection(self):
+        for fault in ("compact-matrix-links", "paired-mismatch"):
+            with self.subTest(fault=fault), LoopbackDsp("DSP206 V0104P", write_result=fault) as peer:
+                self.prepare(peer, 6)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    before = session.read_matrix()[0]
+                    with self.assertRaisesRegex(DspError, "matrix_unverified"):
+                        session.set_route(4, 2, before)
+                    with self.assertRaisesRegex(DspError, "reconnect_required"):
+                        session.read_meters()
+                    self.assertEqual(sum(command == 0x3A for command, _ in peer.dsp.requests), 1)
+
+    def test_compact_usb_matrix_remains_unavailable(self):
+        link = SimulatedUsb("DSP204 V0104")
+        session = DspSession(link)
+        before = len(link.dsp.requests)
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.read_matrix()
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.set_route(4, 0, None)
+        self.assertEqual(len(link.dsp.requests), before)

@@ -9,6 +9,7 @@ from tkinter import font, ttk
 from typing import Literal
 
 from .compressor_ui import CompressorEdit, CompressorEditor
+from .equalizer import supports_compact_peq
 from .equalizer_ui import EqualizerEditor, PeqEdit
 from .fir_export_ui import FirExportDialog
 from .fir_generator_ui import FirGeneratorEdit, FirGeneratorEditor
@@ -18,13 +19,15 @@ from .links import HidLink, TcpLink, UsbDevice, list_usb_devices
 from .preset_ui import PresetEditor, StoreEdit
 from .presets import PresetSlot
 from .protocol import (
-    CHANNELS, CROSSOVER_MODES, DELAY_STEPS_PER_MS, FIR_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
+    CHANNELS, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_STEPS_PER_MS, FIR_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
     ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, Meter, Settings,
     crossover_frequency_word, decode_label, delay_word, encode_channel_name, gain_word,
-    is_meter_only_firmware, meter_channel_indices, uses_classic_meters,
+    is_meter_only_firmware, meter_channel_indices, supports_compact_crossover, supports_compact_scalars, uses_classic_meters,
 )
+from .routing import supports_compact_matrix
 from .routing_ui import MatrixEdit, RoutingEditor
 from .session import DspSession
+from .tone_ui import TestToneEdit, TestToneEditor
 from .widgets import Combobox
 
 APP_NAME = "DSP408 Console"
@@ -127,6 +130,23 @@ TEXT = {
                               "und 256–1024 Taps in 32er-Schritten."),
     "equalizer": ("Parametric EQ", "Parametrischer EQ"),
     "routing_matrix": ("Routing matrix", "Routing-Matrix"),
+    "test_tone": ("Test tone", "Testton"),
+    "test_tone_source": ("Source", "Quelle"),
+    "test_tone_frequency": ("Sine frequency", "Sinusfrequenz"),
+    "test_tone_analog": ("Analog input", "Analogeingang"),
+    "test_tone_pink": ("Pink noise", "Rosa Rauschen"),
+    "test_tone_white": ("White noise", "Weißes Rauschen"),
+    "test_tone_sine": ("Sine", "Sinus"),
+    "test_tone_unknown": ("Unknown", "Unbekannt"),
+    "test_tone_reading": ("Reading test tone …", "Testton wird ausgelesen …"),
+    "test_tone_loaded": ("Test tone settings loaded.", "Testtoneinstellungen geladen."),
+    "test_tone_applying": ("Applying test tone …", "Testton wird gesetzt …"),
+    "test_tone_verified": ("Test tone confirmed.", "Testton bestätigt."),
+    "invalid_test_tone": ("Choose a valid source and sine frequency.", "Wähle eine gültige Quelle und Sinusfrequenz."),
+    "test_tone_selector_unknown": ("The stored sine frequency is unknown. Choose Analog input or select a sine frequency.",
+                                   "Die gespeicherte Sinusfrequenz ist unbekannt. Wähle Analogeingang oder eine Sinusfrequenz."),
+    "test_tone_unverified": ("Test tone readback differs. Reconnect and check the source and frequency.",
+                              "Der rückgelesene Testton weicht ab. Verbinde erneut und prüfe Quelle und Frequenz."),
     "output": ("Output", "Ausgang"),
     "route": ("Routing", "Zuordnung"),
     "matrix_gain": ("Matrix gain (dB)", "Matrix-Gain (dB)"),
@@ -166,6 +186,7 @@ TEXT = {
     "unmuted": ("Open", "Offen"),
     "read_only": ("Read-only", "Lesemodus"),
     "meter_only": ("Live meters · read-only", "Live-Pegel · Lesemodus"),
+    "meter_compact_controls": ("Live meters · channel controls", "Live-Pegel · Kanalsteuerung"),
     "mini_signal": ("Input signal", "Eingangssignal"),
     "mini_clip": ("Input CLIP", "Eingangs-CLIP"),
     "mini_indicator_on": ("on", "aktiv"),
@@ -180,6 +201,11 @@ TEXT = {
     "applying": ("Applying change …", "Änderung wird übertragen …"),
     "peq_reading": ("Reading EQ bands …", "EQ-Bänder werden gelesen …"),
     "peq_loaded": ("EQ bands loaded.", "EQ-Bänder geladen."),
+    "peq_global_bypass": ("Global PEQ bypass · {0}", "Globaler PEQ-Bypass · {0}"),
+    "peq_linked": ("Linked channels or invalid link settings prevent PEQ edits.",
+                   "Verknüpfte Kanäle oder ungültige Verknüpfungen verhindern die PEQ-Änderung."),
+    "peq_unverified": ("The PEQ change could not be verified. Reconnect and check the stored values.",
+                       "Die PEQ-Änderung konnte nicht bestätigt werden. Erneut verbinden und die Werte prüfen."),
     "matrix_reading": ("Reading routing matrix …", "Routing-Matrix wird gelesen …"),
     "matrix_loaded": ("Routing matrix loaded.", "Routing-Matrix geladen."),
     "gate_reading": ("Reading input gates …", "Eingangsgates werden gelesen …"),
@@ -191,6 +217,10 @@ TEXT = {
     "compressor_stale": ("The compressor changed on the DSP. Review the current values before applying.",
                          "Der Kompressor wurde am DSP geändert. Prüfe die aktuellen Werte vor dem Setzen."),
     "limiter_reading": ("Reading output limiters …", "Ausgangslimiter werden gelesen …"),
+    "dynamics_linked": ("Linked channels or invalid link settings prevent dynamics edits.",
+                        "Verknüpfte Kanäle oder ungültige Linkmasken sperren die Dynamikbearbeitung."),
+    "dynamics_unverified": ("The dynamics change could not be verified. Reconnect and check the stored values.",
+                            "Die Dynamikänderung konnte nicht bestätigt werden. Nach dem erneuten Verbinden die gespeicherten Werte prüfen."),
     "fir_generator_reading": ("Reading FIR generator settings …", "FIR-Generatorwerte werden gelesen …"),
     "fir_generator_loaded": ("FIR generator settings loaded.", "FIR-Generatorwerte geladen."),
     "fir_generator_stale": ("The generator changed on the DSP. Review the current settings before editing.",
@@ -216,13 +246,17 @@ TEXT = {
                           "Das Laden konnte nicht bestätigt werden. Erneut verbinden und den aktiven Stand prüfen."),
     "preset_waiting_for_meter": ("Waiting for a fresh meter sample.", "Warte auf einen frischen Pegelwert."),
     "invalid_preset_slot": ("Invalid preset slot.", "Ungültiger Preset-Speicherplatz."),
+    "matrix_unverified": ("The routing change could not be verified. Reconnect and check the stored values.",
+                          "Die Routingänderung konnte nicht bestätigt werden. Erneut verbinden und die Werte prüfen."),
+    "matrix_invalid_rows": ("Rows with unsupported stored routing or gain values are unavailable.",
+                            "Zeilen mit ungültigen gespeicherten Routing- oder Gain-Werten sind gesperrt."),
     "matrix_stale": ("The output changed on the DSP. Review the current values before applying.",
                      "Der Ausgang wurde am DSP geändert. Prüfe die aktuellen Werte vor dem Setzen."),
     "peq_stale": ("The EQ band changed on the DSP. Review the current values before applying.",
                   "Das EQ-Band wurde am DSP geändert. Prüfe die aktuellen Werte vor dem Setzen."),
     "invalid_peq_band": ("Invalid EQ band.", "Ungültiges EQ-Band."),
-    "invalid_matrix_output": ("Choose an output from Out1 to Out8.", "Wähle einen Ausgang von Out1 bis Out8."),
-    "invalid_matrix_input": ("Choose an input from InA to InD.", "Wähle einen Eingang von InA bis InD."),
+    "invalid_matrix_output": ("Choose an available output.", "Wähle einen verfügbaren Ausgang."),
+    "invalid_matrix_input": ("Choose an available input.", "Wähle einen verfügbaren Eingang."),
     "invalid_route_mask": ("Invalid routing assignment.", "Ungültige Zuordnung."),
     "invalid_matrix_gain": ("Enter a matrix gain from −60 to 0 dB.", "Gib einen Matrix-Gain zwischen −60 und 0 dB ein."),
     "invalid_limiter_output": ("Choose an output for the limiter.", "Wähle einen Ausgang für den Limiter."),
@@ -259,6 +293,16 @@ TEXT = {
                           "Der Crossover wurde am DSP geändert. Prüfe die aktuellen Werte vor dem Setzen."),
     "unknown_setting": ("The channel has no verified starting value.",
                         "Für diesen Kanal fehlt ein bestätigter Ausgangswert."),
+    "scalar_changed": ("Channel settings changed. Review the stored values before applying.",
+                       "Die Kanaleinstellungen wurden geändert. Prüfe die gespeicherten Werte vor dem Übernehmen."),
+    "scalar_linked": ("Linked channels or invalid link settings prevent channel edits.",
+                      "Verknüpfte Kanäle oder ungültige Verknüpfungen verhindern die Kanaländerung."),
+    "scalar_unverified": ("The channel change could not be verified. Reconnect and check the stored values.",
+                          "Die Kanaländerung konnte nicht bestätigt werden. Erneut verbinden und die Werte prüfen."),
+    "crossover_linked": ("Linked channels or invalid link settings prevent crossover edits.",
+                         "Verknüpfte Kanäle oder ungültige Verknüpfungen verhindern die Änderung der Frequenzweiche."),
+    "crossover_unverified": ("The crossover change could not be verified. Reconnect and check the stored values.",
+                             "Die Änderung der Frequenzweiche konnte nicht bestätigt werden. Erneut verbinden und die Werte prüfen."),
     "reconnect_required": ("Reconnect to check the stored value.", "Erneut verbinden und den gespeicherten Wert prüfen."),
     "write_unacknowledged": ("The DSP did not confirm the change. Reconnect and check the stored value.",
                              "Der DSP hat die Änderung nicht bestätigt. Erneut verbinden und den Wert prüfen."),
@@ -354,6 +398,8 @@ class ChannelEditor:
         self.delay.bind("<Return>", lambda _event: self.apply_delay())
         self.polarity = Combobox(panel, width=12)
         self.polarity_button = self.add_row(panel, 3, "polarity", self.polarity, self.apply_polarity)
+        self.delay_widgets = tuple(panel.grid_slaves(row=2))
+        self.polarity_widgets = tuple(panel.grid_slaves(row=3))
         self.fir_mode_panel = ttk.Frame(panel)
         self.fir_mode_panel.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         self.fir_mode_panel.columnconfigure(1, weight=1)
@@ -396,6 +442,7 @@ class ChannelEditor:
         self.read_only_label = controller.label(panel, "read_only", "Firmware.TLabel")
         self.read_only_label.grid(row=7, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.index = -1
+        self.channel_indices: tuple[int, ...] = ()
         self.settings = Settings(None, None)
         self.pair: CrossoverPair | None = None
         self.name_baseline: bytes | None = None
@@ -420,8 +467,9 @@ class ChannelEditor:
             self.polarity.current(polarity)
 
     def show(self):
-        if self.controller.channel_controls():
-            self.channel.configure(values=tuple(row.label.get() for row in self.controller.rows))
+        if self.controller.channel_editor_available():
+            self.channel_indices = meter_channel_indices(self.controller.firmware.get())
+            self.channel.configure(values=tuple(self.controller.rows[index].label.get() for index in self.channel_indices))
             if self.window.state() == "withdrawn":
                 self.channel.current(0)
                 self.render(force=True)
@@ -439,9 +487,11 @@ class ChannelEditor:
 
     def render(self, *, force=False, changed=None, selected_pass=None, status=None):
         controller = self.controller
-        index = self.channel.current()
-        if not controller.channel_controls() or index < 0 or (self.index < 0 and not force):
+        selection = self.channel.current()
+        if (not controller.channel_editor_available() or not 0 <= selection < len(self.channel_indices)
+                or (self.index < 0 and not force)):
             return
+        index = self.channel_indices[selection]
         force = force or index != self.index
         self.index = index
         if force or changed == "name":
@@ -483,27 +533,32 @@ class ChannelEditor:
 
     def update_controls(self):
         editable = self.index >= 0 and self.controller.can_edit()
+        compact = supports_compact_crossover(self.controller.firmware.get())
         read_only = self.controller.mode.get() == "USB"
-        can_choose = editable or (read_only and self.index >= 0 and self.controller.channel_controls())
+        crossover_editable = self.index >= 0 and self.controller.can_edit_crossover()
+        can_choose = (editable or crossover_editable
+                      or (read_only and self.index >= 0 and self.controller.channel_editor_available()))
         self.channel.configure(state="readonly" if can_choose else "disabled")
         self.update_name_controls()
         self.update_fir_mode_controls()
-        delay = editable and self.settings.delay_ms is not None
+        delay = self.index >= 0 and self.controller.can_edit_scalar() and self.settings.delay_ms is not None
         self.delay.configure(state="normal" if delay else "readonly" if read_only else "disabled")
         self.delay_button.configure(state="normal" if delay else "disabled")
         polarity = editable and self.settings.polarity_inverted is not None
         self.polarity.configure(state="readonly" if polarity else "disabled")
         self.polarity_button.configure(state="normal" if polarity else "disabled")
         for index, (mode, frequency, button) in enumerate(zip(self.modes, self.frequencies, self.filter_buttons)):
-            can_write = editable and self.pair is not None and self.pair[index].writable
+            can_write = crossover_editable and self.pair is not None and self.pair[index].writable
             mode.configure(state="readonly" if can_write else "disabled")
             frequency.configure(state="normal" if can_write else "readonly" if read_only else "disabled")
             button.configure(state="normal" if can_write else "disabled")
-        for button in (self.delay_button, self.polarity_button, *self.filter_buttons):
-            if read_only:
-                button.grid_remove()
-            else:
-                button.grid()
+        for widget in self.delay_widgets:
+            visible = (not compact or self.controller.compact_scalar_controls()) and (not read_only or widget != self.delay_button)
+            self.controller._show_cell(widget, visible)
+        for widget in self.polarity_widgets:
+            self.controller._show_cell(widget, not compact and (not read_only or widget != self.polarity_button))
+        for button in self.filter_buttons:
+            self.controller._show_cell(button, not read_only)
         if read_only:
             self.read_only_label.grid()
         else:
@@ -587,7 +642,8 @@ class ChannelEditor:
             self.controller.queue_edit((self.index, "polarity", self.polarity.current() == 1))
 
     def apply_crossover(self, selected):
-        if self.pair is None or self.filter_buttons[selected].instate(("disabled",)):
+        if (self.pair is None or not self.controller.can_edit_crossover()
+                or self.filter_buttons[selected].instate(("disabled",))):
             return
         mode = self.modes[selected].current()
         if mode < 0:
@@ -606,12 +662,12 @@ Parameter = Literal[
     "gain", "mute", "delay", "polarity", "name", "fir_mode", "crossover", "peq_read", "peq_write",
     "matrix_read", "matrix_write", "preset_read", "preset_recall", "preset_store",
     "gate_read", "gate_write", "compressor_read", "compressor_write", "limiter_read", "limiter_write",
-    "fir_generator_read", "fir_generator_write", "fir_export",
+    "fir_generator_read", "fir_generator_write", "fir_export", "test_tone_read", "test_tone_write",
 ]
 Edit = tuple[
     int, Parameter,
     float | bool | ChannelNameEdit | FirModeEdit | CrossoverEdit | PeqEdit | MatrixEdit | PresetSlot | StoreEdit
-    | GateEdit | CompressorEdit | LimiterEdit | FirGeneratorEdit | None,
+    | GateEdit | CompressorEdit | LimiterEdit | FirGeneratorEdit | TestToneEdit | None,
 ]
 
 
@@ -662,7 +718,12 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                     events.put(("peq_loaded", (index, session.read_peq(index))))
                     continue
                 if parameter == "peq_write":
-                    status, actual = session.set_peq(index, value.band, value.values, value.baseline)
+                    try:
+                        status, actual = session.set_peq(index, value.band, value.values, value.baseline)
+                    except DspError as exc:
+                        if exc.code != "peq_linked":
+                            raise
+                        status, actual = "linked", value.baseline
                     events.put(("peq_changed", (index, value.band, status, actual, session.settings, session.crossovers)))
                     continue
                 if parameter == "matrix_read":
@@ -675,19 +736,24 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                         status, actual = session.set_matrix_gain(index, value.input_index, value.value, value.baseline)
                     events.put(("matrix_changed", (index, value, status, actual, session.settings, session.crossovers)))
                     continue
+                if parameter == "test_tone_read":
+                    events.put(("test_tone_state", ("test_tone_loaded", session.read_test_tone())))
+                    continue
+                if parameter == "test_tone_write":
+                    try:
+                        actual = session.set_test_tone(value.source, value.sine_selector)
+                        status = "test_tone_verified"
+                    except DspError as exc:
+                        if exc.code not in ("test_tone_selector_unknown", "invalid_test_tone"):
+                            raise
+                        status, actual = exc.code, session.test_tone
+                    events.put(("test_tone_state", (status, actual)))
+                    continue
                 if parameter == "gate_read":
                     events.put(("gates_loaded", session.read_gates()))
                     continue
-                if parameter == "gate_write":
-                    status, actual = session.set_gate(index, value.values, value.baseline)
-                    events.put(("gate_changed", (index, status, actual, session.settings, session.crossovers)))
-                    continue
                 if parameter == "compressor_read":
                     events.put(("compressors_loaded", session.read_compressors()))
-                    continue
-                if parameter == "compressor_write":
-                    status, actual = session.set_compressor(index, value.values, value.baseline)
-                    events.put(("compressor_changed", (index, status, actual, session.settings, session.crossovers)))
                     continue
                 if parameter == "fir_export":
                     try:
@@ -709,9 +775,19 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                 if parameter == "limiter_read":
                     events.put(("limiters_loaded", session.read_limiters()))
                     continue
-                if parameter == "limiter_write":
-                    status, actual = session.set_limiter(index, value.values, value.baseline)
-                    events.put(("limiter_changed", (index, status, actual, session.settings, session.crossovers)))
+                if parameter in ("gate_write", "compressor_write", "limiter_write"):
+                    editor, write = {
+                        "gate_write": ("gate", session.set_gate),
+                        "compressor_write": ("compressor", session.set_compressor),
+                        "limiter_write": ("limiter", session.set_limiter),
+                    }[parameter]
+                    try:
+                        status, actual = write(index, value.values, value.baseline)
+                    except DspError as exc:
+                        if exc.code != "dynamics_linked":
+                            raise
+                        status, actual = "linked", value.baseline
+                    events.put((f"{editor}_changed", (index, status, actual, session.settings, session.crossovers)))
                     continue
                 try:
                     if parameter == "gain":
@@ -727,7 +803,7 @@ def run_session(target, stopped: Event, events: SimpleQueue, commands: SimpleQue
                                                          value.mode, value.baseline)
                     status = "change_confirmed" if verified else "change_mismatch"
                 except DspError as exc:
-                    if exc.code not in ("crossover_changed", "unknown_setting"):
+                    if exc.code not in ("crossover_changed", "crossover_linked", "scalar_changed", "scalar_linked", "unknown_setting"):
                         raise
                     status = exc.code
                 crossover_pass = value.selected_pass if isinstance(value, CrossoverEdit) else None
@@ -891,6 +967,10 @@ class ControllerWindow:
         self.fir_generator_button = ttk.Button(footer, command=self.fir_generator.show)
         self.fir_generator_button.grid(row=1, column=6, padx=(8, 0), pady=(4, 0), sticky="e")
         self.labels.append((self.fir_generator_button, "fir_generator"))
+        self.test_tone = TestToneEditor(self)
+        self.test_tone_button = ttk.Button(footer, command=self.test_tone.show)
+        self.test_tone_button.grid(row=1, column=6, padx=(8, 0), pady=(4, 0), sticky="e")
+        self.labels.append((self.test_tone_button, "test_tone"))
 
         self.change_mode()
         self.change_language()
@@ -982,6 +1062,7 @@ class ControllerWindow:
         self.compressors.change_language()
         self.limiters.change_language()
         self.fir_generator.change_language()
+        self.test_tone.change_language()
         self.fir_export.change_language()
         self.presets.change_language()
         if self.mode.get() == "USB" and self.worker is None:
@@ -1046,7 +1127,7 @@ class ControllerWindow:
         busy = self.worker is not None
         note = ""
         if is_meter_only_firmware(self.firmware.get()) and not self.meters_delayed:
-            note = self.tr("meter_only")
+            note = self.tr("meter_compact_controls" if self.compact_scalar_controls() else "meter_only")
         elif self.mode.get() == "USB":
             note = self.tr("read_only")
         elif self.meters_delayed:
@@ -1062,27 +1143,33 @@ class ControllerWindow:
         for widget in (self.host_entry, self.port_entry, self.refresh_button):
             widget.configure(state="disabled" if busy else "normal")
 
-        can_edit = self.can_edit()
+        can_edit = self.can_edit_scalar()
         for index, row in enumerate(self.rows):
             settings = self.settings[index] if can_edit else Settings(None, None)
             gain_state = "normal" if settings.gain_db is not None else "disabled"
             row.gain_entry.configure(state=gain_state)
             row.apply_button.configure(state=gain_state)
             row.mute_button.configure(state="normal" if settings.muted is not None else "disabled")
-        if self.channel_controls():
+        if self.channel_editor_available():
             self.editor_button.grid()
+        else:
+            self.editor_button.grid_remove()
+            self.editor.hide()
+        if self.peq_controls():
             self.eq_button.grid()
+        else:
+            self.eq_button.grid_remove()
+            self.equalizer.hide()
+        if self.matrix_controls():
             self.routing_button.grid()
+        else:
+            self.routing_button.grid_remove()
+            self.routing.hide()
+        if self.dynamics_controls():
             self.gates_button.grid()
             self.compressors_button.grid()
             self.limiters_button.grid()
         else:
-            self.editor_button.grid_remove()
-            self.editor.hide()
-            self.eq_button.grid_remove()
-            self.equalizer.hide()
-            self.routing_button.grid_remove()
-            self.routing.hide()
             self.gates_button.grid_remove()
             self.gates.hide()
             self.compressors_button.grid_remove()
@@ -1090,17 +1177,24 @@ class ControllerWindow:
             self.limiters_button.grid_remove()
             self.limiters.hide()
         state = "normal" if self.can_request_settings() else "disabled"
-        self.eq_button.configure(state=state)
-        self.routing_button.configure(state=state)
-        self.gates_button.configure(state=state)
-        self.compressors_button.configure(state=state, text=self.compressors.title())
-        self.limiters_button.configure(state=state)
+        self.eq_button.configure(state="normal" if self.can_request_peq() else "disabled")
+        self.routing_button.configure(state="normal" if self.can_request_matrix() else "disabled")
+        dynamics_state = "normal" if self.can_request_dynamics() else "disabled"
+        self.gates_button.configure(state=dynamics_state)
+        self.compressors_button.configure(state=dynamics_state, text=self.compressors.title())
+        self.limiters_button.configure(state=dynamics_state)
         if self.firmware.get() == FIR_FIRMWARE and self.channel_controls():
             self.fir_generator_button.grid()
         else:
             self.fir_generator_button.grid_remove()
             self.fir_generator.hide()
         self.fir_generator_button.configure(state=state)
+        if self.test_tone_controls():
+            self.test_tone_button.grid()
+        else:
+            self.test_tone_button.grid_remove()
+            self.test_tone.hide()
+        self.test_tone_button.configure(state="normal" if self.can_request_test_tone() else "disabled")
         if self.fir_export.available():
             self.fir_export_button.grid()
         else:
@@ -1120,6 +1214,7 @@ class ControllerWindow:
         self.compressors.update_controls()
         self.limiters.update_controls()
         self.fir_generator.update_controls()
+        self.test_tone.update_controls()
         self.fir_export.update_controls()
         self.presets.update_controls()
 
@@ -1127,8 +1222,65 @@ class ControllerWindow:
         return (bool(self.settings) and not self.stopped.is_set()
                 and not is_meter_only_firmware(self.firmware.get()))
 
+    def channel_editor_available(self):
+        return self.channel_controls() or (
+            not self.stopped.is_set() and supports_compact_crossover(self.firmware.get())
+            and (any(self.crossovers) or self.compact_scalar_controls())
+        )
+
+    def can_edit_crossover(self):
+        return self.can_edit() or (
+            self.mode.get() == "LAN" and supports_compact_crossover(self.firmware.get())
+            and self.channel_editor_available() and not self.change_pending and not self.meters_delayed
+        )
+
     def can_request_settings(self):
         return self.channel_controls() and not self.change_pending and not self.meters_delayed
+
+    def peq_controls(self):
+        return self.channel_controls() or (
+            self.mode.get() == "LAN" and supports_compact_peq(self.firmware.get())
+            and bool(self.settings) and not self.stopped.is_set()
+        )
+
+    def can_request_peq(self):
+        return self.peq_controls() and not self.change_pending and not self.meters_delayed
+
+    def can_edit_peq(self):
+        return self.mode.get() == "LAN" and self.can_request_peq()
+
+    def matrix_controls(self):
+        return self.channel_controls() or (
+            self.mode.get() == "LAN" and supports_compact_matrix(self.firmware.get())
+            and bool(self.settings) and not self.stopped.is_set()
+        )
+
+    def can_request_matrix(self):
+        return self.matrix_controls() and not self.change_pending and not self.meters_delayed
+
+    def can_edit_matrix(self):
+        return self.mode.get() == "LAN" and self.can_request_matrix()
+
+    def dynamics_controls(self):
+        return self.channel_controls() or (
+            self.mode.get() == "LAN" and self.firmware.get() in COMPACT_METER_LAYOUTS
+            and bool(self.settings) and not self.stopped.is_set()
+        )
+
+    def can_request_dynamics(self):
+        return self.dynamics_controls() and not self.change_pending and not self.meters_delayed
+
+    def can_edit_dynamics(self):
+        return self.mode.get() == "LAN" and self.can_request_dynamics()
+
+    def test_tone_controls(self):
+        return (
+            self.mode.get() == "LAN" and self.firmware.get() in COMPACT_METER_LAYOUTS
+            and bool(self.settings) and not self.stopped.is_set()
+        )
+
+    def can_request_test_tone(self):
+        return self.test_tone_controls() and not self.change_pending and not self.meters_delayed
 
     def can_request_presets(self):
         return self.mode.get() == "LAN" and self.can_request_settings()
@@ -1136,8 +1288,17 @@ class ControllerWindow:
     def can_edit(self):
         return self.mode.get() == "LAN" and self.can_request_settings()
 
+    def compact_scalar_controls(self):
+        return (self.mode.get() == "LAN" and supports_compact_scalars(self.firmware.get())
+                and bool(self.settings) and not self.stopped.is_set())
+
+    def can_edit_scalar(self):
+        return self.can_edit() or (
+            self.compact_scalar_controls() and not self.change_pending and not self.meters_delayed
+        )
+
     def apply_gain(self, index):
-        if not self.can_edit() or self.settings[index].gain_db is None:
+        if not self.can_edit_scalar() or self.settings[index].gain_db is None:
             return
         try:
             value = float(self.rows[index].gain_input.get().strip().replace(",", "."))
@@ -1148,7 +1309,7 @@ class ControllerWindow:
         self.queue_edit((index, "gain", value))
 
     def toggle_mute(self, index):
-        if self.can_edit() and self.settings[index].muted is not None:
+        if self.can_edit_scalar() and self.settings[index].muted is not None:
             self.queue_edit((index, "mute", not self.settings[index].muted))
 
     def queue_edit(self, edit: Edit):
@@ -1161,6 +1322,10 @@ class ControllerWindow:
             self.set_status("preset_storing", edit[2].slot.label)
         elif edit[1] == "matrix_read":
             self.set_status("matrix_reading")
+        elif edit[1] == "test_tone_read":
+            self.set_status("test_tone_reading")
+        elif edit[1] == "test_tone_write":
+            self.set_status("test_tone_applying")
         elif edit[1] == "gate_read":
             self.set_status("gate_reading")
         elif edit[1] == "compressor_read":
@@ -1180,7 +1345,7 @@ class ControllerWindow:
         if self.worker is not None:
             if self.status_code[0] in (
                 "peq_reading", "matrix_reading", "preset_reading", "gate_reading", "compressor_reading", "limiter_reading",
-                "fir_generator_reading", "fir_export_reading", "fir_export_choose_file",
+                "fir_generator_reading", "fir_export_reading", "fir_export_choose_file", "test_tone_reading",
             ):
                 self.change_pending = False
             self.stopped.set()
@@ -1282,7 +1447,8 @@ class ControllerWindow:
                         index, band, status, actual, self.settings, self.crossovers = data
                         self.change_pending = False
                         self.equalizer.show_readback(index, band, actual)
-                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch", "stale": "peq_stale"}
+                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch",
+                                  "stale": "peq_stale", "linked": "peq_linked"}
                         self.set_status(result[status], f"{CHANNELS[index]} · PEQ{band + 1}")
                         self.render_channels()
                         self.editor.render()
@@ -1304,6 +1470,12 @@ class ControllerWindow:
                         self.render_channels()
                         self.editor.render()
                         self.update_controls()
+                    elif kind == "test_tone_state":
+                        status, actual = data
+                        self.change_pending = False
+                        self.test_tone.show_state(actual)
+                        self.set_status(status)
+                        self.update_controls()
                     elif kind == "gates_loaded":
                         self.change_pending = False
                         self.gates.show_rows(data)
@@ -1313,7 +1485,8 @@ class ControllerWindow:
                         index, status, actual, self.settings, self.crossovers = data
                         self.change_pending = False
                         self.gates.show_readback(index, actual)
-                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch", "stale": "gate_stale"}
+                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch", "stale": "gate_stale",
+                                  "linked": "dynamics_linked"}
                         self.set_status(result[status], CHANNELS[index])
                         self.render_channels()
                         self.editor.render()
@@ -1327,7 +1500,8 @@ class ControllerWindow:
                         index, status, actual, self.settings, self.crossovers = data
                         self.change_pending = False
                         self.compressors.show_readback(index, actual)
-                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch", "stale": "compressor_stale"}
+                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch", "stale": "compressor_stale",
+                                  "linked": "dynamics_linked"}
                         self.set_status(result[status], CHANNELS[index])
                         self.render_channels()
                         self.editor.render()
@@ -1365,7 +1539,8 @@ class ControllerWindow:
                         index, status, actual, self.settings, self.crossovers = data
                         self.change_pending = False
                         self.limiters.show_readback(index, actual)
-                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch", "stale": "limiter_stale"}
+                        result = {"verified": "change_confirmed", "mismatch": "change_mismatch", "stale": "limiter_stale",
+                                  "linked": "dynamics_linked"}
                         self.set_status(result[status], CHANNELS[index])
                         self.render_channels()
                         self.editor.render()
@@ -1464,11 +1639,11 @@ class ControllerWindow:
     def refresh_channel_selectors(self):
         self.fir_export.refresh_labels()
         labels = tuple(row.label.get() for row in self.rows)
-        for widget in (self.editor.channel, self.equalizer.channel):
-            index = widget.current()
-            widget.configure(values=labels)
-            if index >= 0:
-                widget.current(index)
+        self.equalizer.refresh_channel_labels()
+        selection = self.editor.channel.current()
+        self.editor.channel.configure(values=labels)
+        if selection >= 0:
+            self.editor.channel.current(selection)
         for editor, index in (
             (self.routing, self.routing.output), (self.gates, self.gates.input),
             (self.compressors, self.compressors.selected), (self.limiters, self.limiters.output),
@@ -1521,13 +1696,13 @@ class ControllerWindow:
             self.mini_status.grid()
         else:
             self.mini_status.grid_remove()
-        meter_columns = (0, 4, 5, 6)
+        visible_columns = range(8) if self.compact_scalar_controls() else (0, 4, 5, 6)
         for column, heading in self.channel_headings:
-            self._show_cell(heading, not meters_only or column in meter_columns)
+            self._show_cell(heading, not meters_only or column in visible_columns)
         for index, row in enumerate(self.rows):
             visible = index in slots
             for column, widget in row.widgets:
-                self._show_cell(widget, visible and (not meters_only or column in meter_columns))
+                self._show_cell(widget, visible and (not meters_only or column in visible_columns))
             if not visible:
                 continue
             settings = self.settings[index] if self.settings else Settings(None, None)

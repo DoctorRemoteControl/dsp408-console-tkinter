@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from struct import Struct
 
-from .protocol import BLOCK_SIZE, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field
+from .protocol import BLOCK_SIZE, COMPACT_METER_LAYOUTS, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field
 
 GATE_RECORD = Struct("<4H")
 
@@ -37,8 +37,12 @@ def gate_address(firmware: str, index: int) -> int:
     return 24 + (138 if firmware == FIR_FIRMWARE else 140) * index
 
 
+def gate_indices(firmware: str) -> range:
+    return range(2 if firmware in COMPACT_METER_LAYOUTS else FIRST_OUTPUT)
+
+
 def gate_blocks(firmware: str, index: int | None = None) -> tuple[int, ...]:
-    inputs = range(FIRST_OUTPUT) if index is None else (index,)
+    inputs = gate_indices(firmware) if index is None else (index,)
     blocks = set()
     for channel in inputs:
         start = gate_address(firmware, channel)

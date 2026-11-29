@@ -68,7 +68,7 @@ class GateEditor:
         self.render_rows()
 
     def show(self):
-        if not self.controller.can_request_settings():
+        if not self.controller.can_request_dynamics():
             return
         if self.window.state() == "withdrawn":
             self.window.deiconify()
@@ -87,7 +87,7 @@ class GateEditor:
         self.load_row()
 
     def read(self):
-        if self.window.state() != "withdrawn" and self.controller.can_request_settings():
+        if self.window.state() != "withdrawn" and self.controller.can_request_dynamics():
             self.clear()
             self.controller.queue_edit((0, "gate_read", None))
 
@@ -95,6 +95,7 @@ class GateEditor:
         if self.window.state() == "withdrawn":
             return
         self.rows = rows
+        self.table.configure(height=len(rows))
         self.render_rows()
         self.table.selection_set(str(next((index for index, row in enumerate(rows) if row is not None), 0)))
         self.select_input()
@@ -148,7 +149,7 @@ class GateEditor:
         controller = self.controller
         usb = controller.mode.get() == "USB"
         row = self.active_row()
-        self.refresh.configure(state="normal" if controller.can_request_settings() else "disabled")
+        self.refresh.configure(state="normal" if controller.can_request_dynamics() else "disabled")
         if row is not None and not usb:
             self.form.grid()
         else:
@@ -161,7 +162,7 @@ class GateEditor:
         elif row is not None and (row.release_raw < 9 or row.hold_raw < 9):
             note = controller.tr("gate_short_time")
         self.note.set(note)
-        editable = not usb and controller.can_edit() and self.target_selected() and row is not None
+        editable = not usb and controller.can_edit_dynamics() and self.target_selected() and row is not None
         for widget in (*self.entries, self.apply_button):
             widget.configure(state="normal" if editable else "disabled")
 

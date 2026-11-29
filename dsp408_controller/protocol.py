@@ -34,6 +34,7 @@ CLASSIC_LIMITER_THRESHOLD_OFFSET = 6
 COMPACT_OUTPUT_COMPRESSOR_ADDRESS = 370
 COMPACT_OUTPUT_RECORD_STRIDE = 100
 COMPACT_LIMITER_THRESHOLD_OFFSET = 16
+COMPACT_OUTPUT_DYNAMICS_SIZE = 18
 CLASSIC_LIMITER_BYPASS_THRESHOLD = 220
 CLASSIC_INPUT_CLIP_WORD = 0x3F353B00
 CLASSIC_OUTPUT_CLIP_WORD = 0x3FB4CE00
@@ -88,10 +89,11 @@ class CompactMeterLayout:
     output_count: int
     block_count: int
     last_block_size: int
+    test_tone_offset: int
 
 
-_DSP204_METER_LAYOUT = CompactMeterLayout(4, 15, 24)
-_DSP206_METER_LAYOUT = CompactMeterLayout(6, 19, 28)
+_DSP204_METER_LAYOUT = CompactMeterLayout(4, 15, 24, 12)
+_DSP206_METER_LAYOUT = CompactMeterLayout(6, 19, 28, 16)
 COMPACT_METER_LAYOUTS = {
     "DSP204 V0104": _DSP204_METER_LAYOUT,
     "DSP204 V0104P": _DSP204_METER_LAYOUT,
@@ -297,7 +299,85 @@ def decode_fir_mode(address: int | None, blocks: dict[int, bytes]) -> FirMode | 
     return FIR_MODES[record[0]] if record is not None and record[0] < len(FIR_MODES) else None
 
 
+def supports_compact_crossover(firmware: str) -> bool:
+    return firmware in COMPACT_METER_LAYOUTS
+
+
+def supports_compact_scalars(firmware: str) -> bool:
+    return firmware in COMPACT_METER_LAYOUTS
+
+
+def compact_gain_address(channel: int) -> int:
+    return 148 + 140 * channel if channel < FIRST_OUTPUT else 388 + 100 * (channel - FIRST_OUTPUT)
+
+
+def compact_mute_address(firmware: str) -> int:
+    return 696 if COMPACT_METER_LAYOUTS[firmware].output_count == 4 else 896
+
+
+def compact_scalar_blocks(firmware: str) -> tuple[int, ...]:
+    addresses = [compact_mute_address(firmware)]
+    for index in meter_channel_indices(firmware):
+        address = compact_gain_address(index)
+        addresses.extend((address, address + DELAY_OFFSET + 1))
+    return tuple(sorted({address // BLOCK_SIZE for address in addresses}))
+
+
+def decode_compact_scalars(firmware: str, blocks: dict[int, bytes]) -> tuple[Settings, ...]:
+    settings = [Settings(None, None)] * len(CHANNELS)
+    for index in meter_channel_indices(firmware):
+        address = compact_gain_address(index)
+        output = index >= FIRST_OUTPUT
+        mute_bit = 1 << (index - FIRST_OUTPUT if output else index)
+        gain = read_word(address, blocks)
+        delay = read_word(address + DELAY_OFFSET, blocks)
+        mask = read_word(compact_mute_address(firmware) + 2 * output, blocks)
+        settings[index] = Settings(
+            gain_from_word(gain) if gain is not None and gain <= 400 else None,
+            bool(mask & mute_bit) if mask is not None else None,
+            delay / DELAY_STEPS_PER_MS if delay is not None and delay <= DELAY_RAW_MAX else None,
+        )
+    return tuple(settings)
+
+
+def compact_crossover_blocks(firmware: str) -> tuple[int, ...]:
+    if not supports_compact_crossover(firmware):
+        return ()
+    return tuple(location[0] // BLOCK_SIZE for index in meter_channel_indices(firmware)
+                 if (location := crossover_location(firmware, index)) is not None)
+
+
+def compact_crossover_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
+    if channel < FIRST_OUTPUT:
+        return (154, 294)
+    return tuple(394 + 100 * output for output in range(COMPACT_METER_LAYOUTS[firmware].output_count))
+
+
+def compact_crossover_unlinked(links: tuple[int | None, ...], channel: int) -> bool:
+    target = channel if channel < FIRST_OUTPUT else channel - FIRST_OUTPUT
+    if links[target] != 1 << target:
+        return False
+    # Owner words form a disjoint partition. Followers have zero and an earlier owner.
+    covered = 0
+    for index, mask in enumerate(links):
+        bit = 1 << index
+        if mask is None or mask >> len(links):
+            return False
+        if mask:
+            if not mask & bit or mask & (bit - 1) or mask & covered:
+                return False
+            covered |= mask
+        elif not covered & bit:
+            return False
+    return True
+
+
 def crossover_location(firmware: str, index: int) -> tuple[int, int] | None:
+    if firmware in COMPACT_METER_LAYOUTS:
+        if not supports_compact_crossover(firmware) or index not in meter_channel_indices(firmware):
+            return None
+        address = 142 + 140 * index if index < FIRST_OUTPUT else 310 + 100 * (index - FIRST_OUTPUT)
+        return address, 6
     if firmware == FIR_FIRMWARE:
         if index < FIRST_OUTPUT:
             return None
@@ -381,10 +461,14 @@ def decode_settings(
     return tuple(result)
 
 
+def compact_output_dynamics_address(channel: int) -> int:
+    return COMPACT_OUTPUT_COMPRESSOR_ADDRESS + COMPACT_OUTPUT_RECORD_STRIDE * (channel - FIRST_OUTPUT)
+
+
 def _classic_dynamics_addresses(firmware: str, channel: int) -> tuple[int, int]:
     output = channel - FIRST_OUTPUT
     if firmware in COMPACT_METER_LAYOUTS:
-        ratio = COMPACT_OUTPUT_COMPRESSOR_ADDRESS + COMPACT_OUTPUT_RECORD_STRIDE * output
+        ratio = compact_output_dynamics_address(channel)
         return ratio, ratio + COMPACT_LIMITER_THRESHOLD_OFFSET
     start = CLASSIC_OUTPUT_RECORD_STRIDE * output
     return (start + CLASSIC_OUTPUT_COMPRESSOR_ADDRESS,

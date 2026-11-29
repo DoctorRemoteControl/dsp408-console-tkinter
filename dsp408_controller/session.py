@@ -2,33 +2,44 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from struct import pack, unpack_from
 from threading import Event
 from time import monotonic
-from typing import Literal
+from typing import Literal, TypeVar
 
 from .compressors import (
     CompressorState, CompressorValues, compressor_blocks, compressor_indices, decode_compressor, encode_compressor,
 )
-from .equalizer import PeqBand, PeqValues, decode_peq_band, encode_peq_band, peq_band_count, peq_blocks
+from .equalizer import (
+    PeqBand, PeqValues, compact_peq_expected, compact_peq_state, decode_peq_band, encode_peq_band,
+    peq_band_count, peq_blocks, supports_compact_peq,
+)
 from .fir_coefficients import FIRST_TAP, coefficient_windows, decode_coefficient_window
 from .fir_generator import (
     GENERATOR_OUTPUTS, FirGeneratorState, FirGeneratorValues, decode_generator, encode_generator, generator_blocks,
 )
-from .gates import GateState, GateValues, decode_gate, encode_gate, gate_blocks
+from .gates import GateState, GateValues, decode_gate, encode_gate, gate_blocks, gate_indices
 from .links import Link, TcpLink, remaining
-from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limiter, limiter_blocks
+from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limiter, limiter_blocks, limiter_indices
 from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_name, slot_count
 from .protocol import (
     ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
     CLASSIC_PROFILE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
     FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS, MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
     ActivePreset, CrossoverPair, DspError, FirMode, Meter, Settings,
-    _read_field, classic_meter_blocks, crossover_frequency_word, crossover_location, decode_active_preset_name,
+    _read_field, classic_meter_blocks, compact_crossover_blocks, compact_crossover_link_addresses,
+    compact_crossover_unlinked, compact_gain_address, compact_mute_address, compact_scalar_blocks,
+    crossover_frequency_word, crossover_location, decode_active_preset_name, decode_compact_scalars,
     decode_crossover, decode_fir_mode, decode_label, decode_meters, decode_mini_meters, decode_settings,
     delay_word, encode_channel_name, fir_mode_address, gain_from_word, gain_word, identify, is_meter_only_firmware, is_reply,
-    read_channel_name_records, read_word, required_blocks,
+    meter_channel_indices, read_channel_name_records, read_word, required_blocks, supports_compact_crossover,
+    supports_compact_scalars,
 )
-from .routing import MAX_MASK, MatrixRow, decode_matrix_row, matrix_blocks, matrix_gain_word
+from .routing import (
+    MatrixRow, decode_matrix_row, matrix_blocks, matrix_gain_word, matrix_input_count,
+    matrix_output_indices, supports_compact_matrix,
+)
+from .tone import ANALOG_SOURCE, SINE_FREQUENCIES_HZ, SINE_SOURCE, TestToneState
 
 FIR_WINDOWS = (0, 157, 315, 472, 630, 708, 787, 866, 945, 1024, 1102, 1181)
 LAN_STARTUP_READS = (0x10, 0x13, 0x2C, 0x22, 0x14, 0x29, 0x56, 0x27)
@@ -39,6 +50,7 @@ PRESET_ACK_TIMEOUT = 10.0
 FIR_EXPORT_TIMEOUT = 10.0
 MAX_CONFIGURATION_PASSES = 3
 MAX_CONSECUTIVE_MISSES = 3
+DynamicsState = TypeVar("DynamicsState", GateState, CompressorState, LimiterState)
 
 
 class DspSession:
@@ -47,6 +59,7 @@ class DspSession:
         self.cancelled = cancelled
         self._needs_reconnect = False
         self.firmware = ""
+        self._test_tone: TestToneState | None = None
         self.mini_input_flags: tuple[bool | None, bool | None] | None = None
         self._needs_meter_after_preset = False
         if not link.usb:
@@ -59,9 +72,13 @@ class DspSession:
             if mini and not link.usb:
                 raise DspError("mini_usb_only")
             meter_blocks = MINI_METER_BLOCKS if mini else classic_meter_blocks(self.firmware)
-            self._blocks = self._read_blocks(meter_blocks)
+            blocks = meter_blocks + compact_crossover_blocks(self.firmware)
+            if self.compact_scalars:
+                blocks = tuple(dict.fromkeys((*blocks, *compact_scalar_blocks(self.firmware))))
+            self._blocks = self._read_blocks(blocks)
             self.channel_name_records = (None,) * len(CHANNELS)
-            self.settings = (Settings(None, None),) * len(CHANNELS)
+            self.settings = (decode_compact_scalars(self.firmware, self._blocks) if self.compact_scalars
+                             else (Settings(None, None),) * len(CHANNELS))
             self.fir_modes = (None,) * len(CHANNELS)
             return
         fir = self.firmware == FIR_FIRMWARE
@@ -85,6 +102,22 @@ class DspSession:
     def meter_only(self) -> bool:
         return is_meter_only_firmware(self.firmware)
 
+    @property
+    def compact_scalars(self) -> bool:
+        return not self.link.usb and supports_compact_scalars(self.firmware)
+
+    @property
+    def compact_dynamics(self) -> bool:
+        return not self.link.usb and self.firmware in COMPACT_METER_LAYOUTS
+
+    @property
+    def compact_test_tone(self) -> bool:
+        return not self.link.usb and self.firmware in COMPACT_METER_LAYOUTS
+
+    @property
+    def test_tone(self) -> TestToneState | None:
+        return self._test_tone if not self._needs_reconnect else None
+
     def _decode_fir_modes(self) -> tuple[FirMode | None, ...]:
         return tuple(decode_fir_mode(fir_mode_address(self.firmware, index), self._blocks)
                      for index in range(len(CHANNELS)))
@@ -95,7 +128,7 @@ class DspSession:
 
     @property
     def crossovers(self) -> tuple[CrossoverPair | None, ...]:
-        if self.meter_only:
+        if self.meter_only and not supports_compact_crossover(self.firmware):
             return (None,) * len(CHANNELS)
         return tuple(
             decode_crossover(location, self._blocks) if (location := crossover_location(self.firmware, index)) else None
@@ -140,11 +173,20 @@ class DspSession:
         reply_command: int | None = None, matches: Callable[[bytes], bool] | None = None,
         optional: bool = False, retry: bool = True,
         timeout: float | None = None,
-        on_delayed: Callable[[], None] | None = None,
+        on_delayed: Callable[[], None] | None = None, compact_edit: bool = False,
     ) -> bytes:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
-        if self.meter_only and command not in (0x27, 0x40):
+        compact_write = compact_edit and not self.link.usb and (
+            (supports_compact_crossover(self.firmware) and command in (0x31, 0x32) and len(args) == 4)
+            or (self.compact_scalars and command in (0x34, 0x38) and len(args) == 3)
+            or (self.compact_scalars and command == 0x35 and len(args) == 2)
+            or (supports_compact_peq(self.firmware) and command == 0x33 and len(args) == 9)
+            or (supports_compact_matrix(self.firmware) and (command, len(args)) in ((0x3A, 2), (0x41, 4)))
+            or (self.compact_dynamics and (command, len(args)) in ((0x3E, 9), (0x30, 11), (0x3F, 9)))
+            or (self.compact_test_tone and command == 0x39 and len(args) == 2)
+        )
+        if self.meter_only and command not in (0x27, 0x40) and not compact_write:
             raise DspError("read_only")
         expected = command if reply_command is None else reply_command
         attempts = 2 if retry and not self.link.usb and command in LAN_STARTUP_READS else 1
@@ -268,10 +310,10 @@ class DspSession:
             self._needs_reconnect = True
             raise
 
-    def _check_channel(self, index: int, *, editing: bool = False) -> None:
+    def _check_channel(self, index: int, *, editing: bool = False, compact_edit: bool = False) -> None:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
-        if self.meter_only or (editing and self.link.usb):
+        if (self.meter_only and not compact_edit) or (editing and self.link.usb):
             raise DspError("read_only")
         if editing and self._needs_meter_after_preset:
             raise DspError("preset_waiting_for_meter")
@@ -279,20 +321,26 @@ class DspSession:
             raise DspError("invalid_channel")
 
     def set_gain(self, index: int, value: float) -> bool:
-        self._check_channel(index, editing=True)
+        self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
         raw = gain_word(value)
+        if self.compact_scalars:
+            return self._apply_compact_scalar(index, 0x34, raw)
         block = PROFILES[self.firmware].gain_addresses[index] // BLOCK_SIZE
         return self._apply(index, 0x34, tuple(raw.to_bytes(2, "little")), block, "gain_db", gain_from_word(raw))
 
     def set_mute(self, index: int, muted: bool) -> bool:
-        self._check_channel(index, editing=True)
+        self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
         if type(muted) is not bool:
             raise DspError("invalid_mute")
+        if self.compact_scalars:
+            return self._apply_compact_scalar(index, 0x35, int(muted))
         return self._apply(index, 0x35, (int(muted),), MUTE_BLOCK, "muted", muted)
 
     def set_delay(self, index: int, ms: float) -> bool:
-        self._check_channel(index, editing=True)
+        self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
         raw = delay_word(ms)
+        if self.compact_scalars:
+            return self._apply_compact_scalar(index, 0x38, raw)
         return self._write_timing(index, 0x38, "delay_ms", DELAY_OFFSET, raw, 2)
 
     def set_channel_name(
@@ -362,7 +410,8 @@ class DspSession:
         return read_word(address, self._blocks) == raw
 
     def set_crossover(self, index: int, selected_pass: int, hz: float, mode: int, baseline: CrossoverPair) -> bool:
-        self._check_channel(index, editing=True)
+        compact = supports_compact_crossover(self.firmware)
+        self._check_channel(index, editing=True, compact_edit=compact)
         location = crossover_location(self.firmware, index)
         if location is None:
             raise DspError("invalid_channel")
@@ -372,7 +421,11 @@ class DspSession:
             raise DspError("invalid_crossover_mode")
         frequency = crossover_frequency_word(hz)
         address, size = location
-        blocks = range(address // BLOCK_SIZE, (address + size - 1) // BLOCK_SIZE + 1)
+        link_addresses = compact_crossover_link_addresses(self.firmware, index) if compact else ()
+        blocks = tuple(dict.fromkeys((
+            *range(address // BLOCK_SIZE, (address + size - 1) // BLOCK_SIZE + 1),
+            *(link // BLOCK_SIZE for link in link_addresses),
+        )))
         try:
             self._refresh_blocks(blocks)
         except InterruptedError:
@@ -386,41 +439,120 @@ class DspSession:
             raise DspError("crossover_changed", CHANNELS[index])
         if before is None or not before[selected_pass].writable:
             raise DspError("unknown_setting", CHANNELS[index])
+        links = tuple(read_word(address, self._blocks) for address in link_addresses)
+        if compact and not compact_crossover_unlinked(links, index):
+            raise DspError("crossover_linked", CHANNELS[index])
         updated = replace(before[selected_pass], frequency_raw=frequency, mode=mode)
         expected = (updated, before[1]) if selected_pass == 0 else (before[0], updated)
         command = 0x32 if selected_pass == 0 else 0x31
         args = (*frequency.to_bytes(2, "little"), mode)
         if updated.q_raw is not None:
             args += (updated.q_raw,)
-        self._write_and_refresh(index, command, args, blocks)
-        return decode_crossover(location, self._blocks) == expected
+        selector = index - 2 if compact and index >= FIRST_OUTPUT else index
+        self._write_and_refresh(index, command, args, blocks, selector=selector if compact else None)
+        verified = decode_crossover(location, self._blocks) == expected
+        if compact and (not verified or links != tuple(read_word(address, self._blocks) for address in link_addresses)):
+            self._needs_reconnect = True
+            raise DspError("crossover_unverified", CHANNELS[index])
+        return verified
 
     def read_peq(self, index: int) -> tuple[PeqBand | None, ...]:
-        self._check_channel(index)
+        compact = supports_compact_peq(self.firmware) and not self.link.usb
+        self._check_channel(index, compact_edit=compact)
+        if compact and index not in meter_channel_indices(self.firmware):
+            raise DspError("invalid_channel")
         blocks = self._read_blocks(peq_blocks(self.firmware, index))
         return tuple(decode_peq_band(self.firmware, index, band, blocks) for band in range(peq_band_count(index)))
 
     def read_matrix(self) -> tuple[MatrixRow | None, ...]:
-        self._check_channel(FIRST_OUTPUT)
+        compact = supports_compact_matrix(self.firmware) and not self.link.usb
+        self._check_channel(FIRST_OUTPUT, compact_edit=compact)
         blocks = self._read_blocks(matrix_blocks(self.firmware))
-        return tuple(decode_matrix_row(self.firmware, output, blocks)
-                     for output in range(FIRST_OUTPUT, len(CHANNELS)))
+        return tuple(decode_matrix_row(self.firmware, output, blocks) for output in matrix_output_indices(self.firmware))
+
+    def _check_test_tone(self) -> None:
+        if not self.compact_test_tone:
+            raise DspError("read_only")
+        if self._needs_reconnect:
+            raise DspError("reconnect_required")
+
+    def _read_test_tone(self) -> TestToneState:
+        profile = COMPACT_METER_LAYOUTS[self.firmware]
+        block = profile.block_count - 1
+        data = self._read_blocks((block,))[block]
+        return TestToneState(*unpack_from("<HH", data, profile.test_tone_offset))
+
+    def read_test_tone(self) -> TestToneState:
+        self._check_test_tone()
+        self._test_tone = None
+        try:
+            self._test_tone = self._read_test_tone()
+        except (DspError, OSError):
+            self._needs_reconnect = True
+            raise
+        return self._test_tone
+
+    def set_test_tone(self, source: int, sine_selector: int | None = None) -> TestToneState:
+        self._check_test_tone()
+        if type(source) is not int or not ANALOG_SOURCE <= source <= SINE_SOURCE:
+            raise DspError("invalid_test_tone")
+        if sine_selector is not None and (
+            source != SINE_SOURCE or type(sine_selector) is not int
+            or not 0 <= sine_selector < len(SINE_FREQUENCIES_HZ)
+        ):
+            raise DspError("invalid_test_tone")
+
+        if sine_selector is None:
+            stored = self.read_test_tone()
+            if stored.frequency_hz is not None:
+                sine_selector = stored.sine_selector
+            elif source == ANALOG_SOURCE:
+                sine_selector = 0
+            else:
+                raise DspError("test_tone_selector_unknown")
+
+        self._test_tone = None
+        self._prepare_write()
+        try:
+            self._query(0x39, (source, sine_selector), reply_command=0x01,
+                        matches=lambda data: len(data) == 4, compact_edit=True)
+        except InterruptedError:
+            self._needs_reconnect = True
+            raise
+        except (DspError, OSError) as exc:
+            self._needs_reconnect = True
+            raise DspError("write_unacknowledged") from exc
+        try:
+            actual = self._read_test_tone()
+        except InterruptedError:
+            self._needs_reconnect = True
+            raise
+        except (DspError, OSError) as exc:
+            self._needs_reconnect = True
+            raise DspError("readback_failed") from exc
+        if actual != TestToneState(source, sine_selector):
+            self._needs_reconnect = True
+            raise DspError("test_tone_unverified")
+        self._test_tone = actual
+        return actual
 
     def read_gates(self) -> tuple[GateState | None, ...]:
-        self._check_channel(0)
+        self._check_channel(0, compact_edit=self.compact_dynamics)
         blocks = self._read_blocks(gate_blocks(self.firmware))
-        return tuple(decode_gate(self.firmware, index, blocks) for index in range(FIRST_OUTPUT))
+        return tuple(decode_gate(self.firmware, index, blocks) for index in gate_indices(self.firmware))
 
     def set_gate(
         self, index: int, values: GateValues, baseline: GateState,
     ) -> tuple[Literal["verified", "stale", "mismatch"], GateState | None]:
-        self._check_channel(index, editing=True)
-        if index >= FIRST_OUTPUT:
+        self._check_channel(index, editing=True, compact_edit=self.compact_dynamics)
+        if index not in gate_indices(self.firmware):
             raise DspError("invalid_gate_input")
         if not isinstance(baseline, GateState):
             raise DspError("unknown_setting", CHANNELS[index])
         target = encode_gate(values)
         blocks = gate_blocks(self.firmware, index)
+        if self.compact_dynamics:
+            return self._set_compact_dynamics(index, 0x3E, target, baseline, blocks, decode_gate)
         try:
             before = decode_gate(self.firmware, index, self._read_blocks(blocks))
         except InterruptedError:
@@ -436,20 +568,22 @@ class DspSession:
 
     def read_compressors(self) -> tuple[CompressorState | None, ...]:
         indices = compressor_indices(self.firmware)
-        self._check_channel(indices.start)
+        self._check_channel(indices.start, compact_edit=self.compact_dynamics)
         blocks = self._read_dynamics_blocks(compressor_blocks(self.firmware))
         return tuple(decode_compressor(self.firmware, index, blocks) for index in indices)
 
     def set_compressor(
         self, index: int, values: CompressorValues, baseline: CompressorState,
     ) -> tuple[Literal["verified", "stale", "mismatch"], CompressorState | None]:
-        self._check_channel(index, editing=True)
+        self._check_channel(index, editing=True, compact_edit=self.compact_dynamics)
         if index not in compressor_indices(self.firmware):
             raise DspError("invalid_compressor_channel")
         if not isinstance(baseline, CompressorState) or not baseline.writable:
             raise DspError("unknown_setting", CHANNELS[index])
         target = encode_compressor(self.firmware, values, baseline)
         blocks = compressor_blocks(self.firmware, index)
+        if self.compact_dynamics:
+            return self._set_compact_dynamics(index, 0x30, target, baseline, blocks, decode_compressor)
         try:
             before = decode_compressor(self.firmware, index, self._read_dynamics_blocks(blocks))
         except InterruptedError:
@@ -526,20 +660,22 @@ class DspSession:
         return ("verified" if actual == target else "mismatch"), actual
 
     def read_limiters(self) -> tuple[LimiterState | None, ...]:
-        self._check_channel(FIRST_OUTPUT)
+        self._check_channel(FIRST_OUTPUT, compact_edit=self.compact_dynamics)
         blocks = self._read_dynamics_blocks(limiter_blocks(self.firmware))
-        return tuple(decode_limiter(self.firmware, index, blocks) for index in range(FIRST_OUTPUT, len(CHANNELS)))
+        return tuple(decode_limiter(self.firmware, index, blocks) for index in limiter_indices(self.firmware))
 
     def set_limiter(
         self, index: int, values: LimiterValues, baseline: LimiterState,
     ) -> tuple[Literal["verified", "stale", "mismatch"], LimiterState | None]:
-        self._check_channel(index, editing=True)
-        if index < FIRST_OUTPUT:
+        self._check_channel(index, editing=True, compact_edit=self.compact_dynamics)
+        if index not in limiter_indices(self.firmware):
             raise DspError("invalid_limiter_output")
         if not isinstance(baseline, LimiterState) or not baseline.writable:
             raise DspError("unknown_setting", CHANNELS[index])
         target = encode_limiter(self.firmware, values)
         blocks = limiter_blocks(self.firmware, index)
+        if self.compact_dynamics:
+            return self._set_compact_dynamics(index, 0x3F, target, baseline, blocks, decode_limiter)
         try:
             before = decode_limiter(self.firmware, index, self._read_dynamics_blocks(blocks))
         except InterruptedError:
@@ -552,6 +688,48 @@ class DspSession:
         self._write_and_refresh(index, 0x3F, target.write_args(), blocks)
         actual = decode_limiter(self.firmware, index, self._blocks)
         return ("verified" if actual == target else "mismatch"), actual
+
+    def _set_compact_dynamics(
+        self, index: int, command: int, target: DynamicsState, baseline: DynamicsState,
+        blocks: tuple[int, ...], decode: Callable[[str, int, dict[int, bytes]], DynamicsState | None],
+    ) -> tuple[Literal["verified", "stale"], DynamicsState | None]:
+        link_addresses = compact_crossover_link_addresses(self.firmware, index)
+        blocks = tuple(dict.fromkeys((*blocks, *(address // BLOCK_SIZE for address in link_addresses))))
+        try:
+            before_blocks = self._read_dynamics_blocks(blocks)
+            before = decode(self.firmware, index, before_blocks)
+            links = tuple(read_word(address, before_blocks) for address in link_addresses)
+        except InterruptedError:
+            raise
+        except (DspError, OSError) as exc:
+            self._needs_reconnect = True
+            raise DspError("reconnect_required", CHANNELS[index]) from exc
+        if before != baseline:
+            return "stale", before
+        if not compact_crossover_unlinked(links, index):
+            raise DspError("dynamics_linked", CHANNELS[index])
+
+        encoded = bytes(target.write_args())
+        if isinstance(baseline, GateState):
+            expected = encoded
+        elif baseline.revision is None:
+            raise DspError("unknown_setting", CHANNELS[index])
+        elif isinstance(baseline, CompressorState):
+            expected = encoded + baseline.revision[len(encoded):]
+        else:
+            expected = baseline.revision[:-len(encoded)] + encoded
+        selector = index if index < FIRST_OUTPUT else index - 2
+        self._write_and_refresh(index, command, tuple(encoded), blocks, selector=selector)
+        actual = decode(self.firmware, index, self._blocks)
+        observed = None
+        if isinstance(actual, GateState):
+            observed = bytes(actual.write_args())
+        elif actual is not None:
+            observed = actual.revision
+        if observed != expected or tuple(read_word(address, self._blocks) for address in link_addresses) != links:
+            self._needs_reconnect = True
+            raise DspError("dynamics_unverified", CHANNELS[index])
+        return "verified", actual
 
     def _read_preset_flags(self) -> bytes:
         self._discard_tcp_replies()
@@ -700,17 +878,18 @@ class DspSession:
         return "verified", stored
 
     def _check_matrix_edit(self, index: int, baseline: MatrixRow) -> None:
-        self._check_channel(index, editing=True)
-        if index < FIRST_OUTPUT:
+        compact = supports_compact_matrix(self.firmware) and not self.link.usb
+        self._check_channel(index, editing=True, compact_edit=compact)
+        if index not in matrix_output_indices(self.firmware):
             raise DspError("invalid_matrix_output")
-        if not isinstance(baseline, MatrixRow):
+        if not isinstance(baseline, MatrixRow) or (compact and (baseline.revision is None or len(baseline.gains_raw) != 2)):
             raise DspError("unknown_setting", CHANNELS[index])
 
     def set_route(
         self, index: int, mask: int, baseline: MatrixRow,
     ) -> tuple[Literal["verified", "stale", "mismatch"], MatrixRow | None]:
         self._check_matrix_edit(index, baseline)
-        if type(mask) is not int or not 0 <= mask <= MAX_MASK:
+        if type(mask) is not int or not 0 <= mask < (1 << matrix_input_count(self.firmware)):
             raise DspError("invalid_route_mask")
         return self._apply_matrix(index, 0x3A, (mask,), baseline, replace(baseline, mask=mask))
 
@@ -718,7 +897,7 @@ class DspSession:
         self, index: int, input_index: int, db: float, baseline: MatrixRow,
     ) -> tuple[Literal["verified", "stale", "mismatch"], MatrixRow | None]:
         self._check_matrix_edit(index, baseline)
-        if type(input_index) is not int or not 0 <= input_index < FIRST_OUTPUT:
+        if type(input_index) is not int or not 0 <= input_index < matrix_input_count(self.firmware):
             raise DspError("invalid_matrix_input")
         raw = matrix_gain_word(self.firmware, db)
         gains = list(baseline.gains_raw)
@@ -729,9 +908,16 @@ class DspSession:
     def _apply_matrix(
         self, index: int, command: int, args: tuple[int, ...], baseline: MatrixRow, target: MatrixRow,
     ) -> tuple[Literal["verified", "stale", "mismatch"], MatrixRow | None]:
-        blocks = matrix_blocks(self.firmware, index)
+        compact = supports_compact_matrix(self.firmware)
+        link_addresses = compact_crossover_link_addresses(self.firmware, index) if compact else ()
+        links_blocks = (address // BLOCK_SIZE for address in link_addresses)
+        blocks = tuple(dict.fromkeys((*matrix_blocks(self.firmware, index), *links_blocks)))
         try:
-            before = decode_matrix_row(self.firmware, index, self._read_blocks(blocks))
+            before_blocks = self._read_blocks(blocks)
+            before = decode_matrix_row(self.firmware, index, before_blocks)
+            links = tuple(read_word(address, before_blocks) for address in link_addresses)
+            if None in links:
+                raise DspError("invalid_block")
         except InterruptedError:
             raise
         except (DspError, OSError) as exc:
@@ -739,19 +925,32 @@ class DspSession:
             raise DspError("reconnect_required", CHANNELS[index]) from exc
         if before != baseline:
             return "stale", before
-        self._write_and_refresh(index, command, args, blocks)
+        # The compact routing handlers ignore link ownership. Verify the link words alongside the row.
+        self._write_and_refresh(index, command, args, blocks, selector=index - 2 if compact else None)
         actual = decode_matrix_row(self.firmware, index, self._blocks)
+        if compact:
+            expected = pack("<3H", target.mask, *target.gains_raw)
+            if (actual is None or actual.revision != expected
+                    or tuple(read_word(address, self._blocks) for address in link_addresses) != links):
+                self._needs_reconnect = True
+                raise DspError("matrix_unverified", CHANNELS[index])
+            return "verified", actual
         return ("verified" if actual == target else "mismatch"), actual
 
     def set_peq(
         self, index: int, band: int, values: PeqValues, baseline: PeqBand,
     ) -> tuple[Literal["verified", "stale", "mismatch"], PeqBand | None]:
-        self._check_channel(index, editing=True)
+        compact = supports_compact_peq(self.firmware) and not self.link.usb
+        self._check_channel(index, editing=True, compact_edit=compact)
+        if compact and index not in meter_channel_indices(self.firmware):
+            raise DspError("invalid_channel")
         if type(band) is not int or not 0 <= band < peq_band_count(index):
             raise DspError("invalid_peq_band")
         if not isinstance(baseline, PeqBand):
             raise DspError("unknown_setting", CHANNELS[index])
-        target = encode_peq_band(values, baseline)
+        target = encode_peq_band(values, baseline, compact=compact)
+        if compact:
+            return self._set_compact_peq(index, band, target, baseline)
         blocks = peq_blocks(self.firmware, index, band)
         try:
             before = decode_peq_band(self.firmware, index, band, self._read_blocks(blocks))
@@ -765,6 +964,84 @@ class DspSession:
         self._write_and_refresh(index, 0x33, target.write_args(band), blocks)
         actual = decode_peq_band(self.firmware, index, band, self._blocks)
         return ("verified" if actual == target else "mismatch"), actual
+
+    def _set_compact_peq(self, index: int, band: int, target: PeqBand, baseline: PeqBand):
+        firmware = self.firmware
+        link_addresses = compact_crossover_link_addresses(firmware, index)
+        blocks = tuple(dict.fromkeys((*peq_blocks(firmware, index), *(link // BLOCK_SIZE for link in link_addresses))))
+        try:
+            before_blocks = self._read_blocks(blocks)
+        except InterruptedError:
+            raise
+        except (DspError, OSError) as exc:
+            self._needs_reconnect = True
+            raise DspError("reconnect_required", CHANNELS[index]) from exc
+        band_before = decode_peq_band(firmware, index, band, before_blocks)
+        if band_before != baseline:
+            return "stale", band_before
+        state = compact_peq_state(firmware, index, before_blocks)
+        if state is None:
+            raise DspError("unknown_setting", CHANNELS[index])
+        links = tuple(read_word(link, before_blocks) for link in link_addresses)
+        if not compact_crossover_unlinked(links, index):
+            raise DspError("peq_linked", CHANNELS[index])
+
+        expected = compact_peq_expected(state, band, target)
+        selector = index - 2 if index >= FIRST_OUTPUT else index
+        self._write_and_refresh(index, 0x33, target.write_args(band), blocks, selector=selector)
+        if (compact_peq_state(firmware, index, self._blocks) != expected
+                or tuple(read_word(link, self._blocks) for link in link_addresses) != links):
+            self._needs_reconnect = True
+            raise DspError("peq_unverified", CHANNELS[index])
+        return "verified", decode_peq_band(firmware, index, band, self._blocks)
+
+    def _apply_compact_scalar(self, index: int, command: int, raw: int) -> bool:
+        if index not in meter_channel_indices(self.firmware):
+            raise DspError("invalid_channel")
+        field = {0x34: "gain_db", 0x35: "muted", 0x38: "delay_ms"}[command]
+        if getattr(self.settings[index], field) is None:
+            raise DspError("unknown_setting", CHANNELS[index])
+
+        mute = command == 0x35
+        output = index >= FIRST_OUTPUT
+        address = compact_mute_address(self.firmware) if mute else compact_gain_address(index)
+        size = 4 if mute else 6
+        offset = (2 * output) if mute else DELAY_OFFSET if command == 0x38 else 0
+        link_addresses = compact_crossover_link_addresses(self.firmware, index)
+        blocks = tuple(dict.fromkeys((address // BLOCK_SIZE, (address + size - 1) // BLOCK_SIZE,
+                                      *(link // BLOCK_SIZE for link in link_addresses))))
+        baseline = _read_field(address, size, self._blocks)
+        try:
+            self._refresh_blocks(blocks)
+        except InterruptedError:
+            raise
+        except (DspError, OSError) as exc:
+            self._needs_reconnect = True
+            raise DspError("reconnect_required", CHANNELS[index]) from exc
+        before = _read_field(address, size, self._blocks)
+        if before is None or before != baseline:
+            raise DspError("scalar_changed", CHANNELS[index])
+        links = tuple(read_word(link, self._blocks) for link in link_addresses)
+        if not compact_crossover_unlinked(links, index):
+            raise DspError("scalar_linked", CHANNELS[index])
+
+        expected = bytearray(before)
+        if mute:
+            bit = 1 << (index - FIRST_OUTPUT if output else index)
+            mask = int.from_bytes(before[offset:offset + 2], "little")
+            stored = mask | bit if raw else mask & ~bit
+            args = (raw,)
+        else:
+            stored = raw
+            args = tuple(raw.to_bytes(2, "little"))
+        expected[offset:offset + 2] = stored.to_bytes(2, "little")
+        selector = index - 2 if output else index
+        self._write_and_refresh(index, command, args, blocks, selector=selector)
+        if (_read_field(address, size, self._blocks) != expected
+                or tuple(read_word(link, self._blocks) for link in link_addresses) != links):
+            self._needs_reconnect = True
+            raise DspError("scalar_unverified", CHANNELS[index])
+        return True
 
     def _apply(
         self, index: int, command: int, args: tuple[int, ...], block: int, field: str, expected: float | bool,
@@ -784,13 +1061,16 @@ class DspSession:
 
     def _read_dynamics_blocks(self, blocks: tuple[int, ...]) -> dict[int, bytes]:
         fresh = self._read_blocks(blocks)
-        if self.firmware == CLASSIC_FIRMWARE:
+        if self.firmware == CLASSIC_FIRMWARE or self.compact_dynamics:
             self._blocks.update(fresh)
         return fresh
 
     def _refresh_blocks(self, blocks: range | tuple[int, ...]) -> None:
         self._blocks.update(self._read_blocks(blocks))
-        self.settings = decode_settings(self.firmware, self._blocks, include_timing=True)
+        if self.compact_scalars:
+            self.settings = decode_compact_scalars(self.firmware, self._blocks)
+        elif not self.meter_only:
+            self.settings = decode_settings(self.firmware, self._blocks, include_timing=True)
 
     def _prepare_write(self) -> None:
         self._check_cancelled()
@@ -804,10 +1084,12 @@ class DspSession:
 
     def _write_and_refresh(
         self, index: int, command: int, args: tuple[int, ...], blocks: range | tuple[int, ...],
+        *, selector: int | None = None,
     ) -> None:
         self._prepare_write()
         try:
-            self._query(command, (index, *args), reply_command=0x01, matches=lambda data: len(data) == 4)
+            self._query(command, (index if selector is None else selector, *args), reply_command=0x01,
+                        matches=lambda data: len(data) == 4, compact_edit=selector is not None)
         except InterruptedError:
             raise
         except (DspError, OSError) as exc:

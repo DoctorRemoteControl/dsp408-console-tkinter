@@ -106,3 +106,99 @@ class PeqTests(unittest.TestCase):
                 status, actual = session.set_peq(11, 8, PeqValues(1000, 0, 3, "peak", True), baseline)
                 self.assertEqual((status, actual), ("mismatch", baseline))
                 self.assertEqual(len(session.read_meters()), 12)
+
+
+class CompactPeqTests(unittest.TestCase):
+    def prepare(self, device, outputs):
+        from tests.test_compact_meters import set_unlinked_crossovers
+        set_unlinked_crossovers(device, outputs)
+        mask = 700 + (outputs - 4) * 100 + 2 * (outputs + 1)
+        global_start = 718 if outputs == 4 else 922
+        start = 316 + (outputs - 1) * 100
+        device.config_overrides.update({
+            start + 30: pack("<HHBB", 120, 170, 35, 3),
+            start + 48: pack("<HHBB", 122, 180, 36, 8),
+            mask: pack("<H", 0x8001),
+            global_start: pack("<HH", 0x4002, 0x8000 | (1 << (outputs - 1))),
+        })
+        return start, mask, global_start
+
+    def test_lan_dense_selector_split_record_and_independent_bypass(self):
+        for firmware, outputs in (("DSP204 V0104", 4), ("DSP204 V0104P", 4), ("DSP206 V0104", 6), ("DSP206 V0104P", 6)):
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
+                start, mask, global_start = self.prepare(peer.dsp, outputs)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    last = outputs + 3
+                    bands = session.read_peq(last)
+                    self.assertEqual(len(bands), 9)
+                    self.assertEqual(len(session.read_peq(1)), 8)
+                    self.assertEqual((bands[5].q_raw, bands[5].filter_type, bands[5].bypassed, bands[5].global_bypassed),
+                                     (35, "lp6", False, True))
+                    self.assertAlmostEqual(bands[5].q, 2.97155, places=5)
+                    status, actual = session.set_peq(last, 5, PeqValues(1000, -2, 3, "hp6", True), bands[5])
+                    self.assertEqual(status, "verified")
+                    self.assertTrue(actual.bypassed and actual.global_bypassed)
+                    self.assertEqual(peer.dsp.config_overrides[start + 30], pack("<HHBB", 100, 170, 35, 5))
+                    self.assertEqual(peer.dsp.config_overrides[mask], pack("<H", 0x8021))
+                    self.assertEqual(peer.dsp.config_overrides[global_start], pack("<HH", 0x4002, 0x8000 | (1 << (outputs - 1))))
+                    self.assertEqual(peer.dsp.config_overrides[start + 48], pack("<HHBB", 122, 180, 36, 8))
+                    for index in (2, 3, 4 + outputs):
+                        with self.assertRaisesRegex(DspError, "invalid_channel"):
+                            session.read_peq(index)
+                    for invalid_band in (-1, 9):
+                        with self.assertRaisesRegex(DspError, "invalid_peq_band"):
+                            session.set_peq(last, invalid_band, PeqValues(1000, -2, 3, "hp6", False), actual)
+                    self.assertEqual([r for r in peer.dsp.requests if r[0] in (0x33, 0x3C)],
+                                     [(0x33, (outputs + 1, 5, 100, 0, 170, 0, 35, 5, 1))])
+
+    def test_compact_peq_gain_uses_editor_truncation_on_both_sides_of_zero(self):
+        for firmware, outputs in (("DSP204 V0104", 4), ("DSP204 V0104P", 4),
+                                  ("DSP206 V0104", 6), ("DSP206 V0104P", 6)):
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
+                self.prepare(peer.dsp, outputs)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    last = outputs + 3
+                    band = session.read_peq(last)[5]
+                    for gain, expected in ((3.19, 151), (-3.19, 89), (3.2, 152), (-3.2, 88),
+                                           (3.1, 151), (-3.1, 89), (12, 240), (-12, 0)):
+                        status, band = session.set_peq(last, 5, PeqValues(1000, gain, 3, "lp6", False), band)
+                        self.assertEqual((status, band.gain_raw), ("verified", expected))
+                        writes = [request for request in peer.dsp.requests if request[0] == 0x33]
+                        self.assertEqual(writes[-1][1][2:4], (expected, 0))
+
+    def test_linked_stale_and_post_ack_collateral_are_rejected(self):
+        for fault in ("compact-peq-mask", "compact-peq-global", "compact-peq-record", "compact-peq-link"):
+            with self.subTest(fault=fault), LoopbackDsp("DSP204 V0104P", write_result=fault) as peer:
+                _, _, global_start = self.prepare(peer.dsp, 4)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    original = session.read_peq(7)[5]
+                    peer.dsp.config_overrides[global_start] = pack("<HH", 0x4002, 0x8000)
+                    target = PeqValues(1000, -2, 3, "hp6", True)
+                    stale, fresh = session.set_peq(7, 5, target, original)
+                    self.assertEqual(stale, "stale")
+                    self.assertFalse(fresh.global_bypassed)
+                    peer.dsp.config_overrides[394] = pack("<H", 9)
+                    peer.dsp.config_overrides[694] = pack("<H", 0)
+                    with self.assertRaisesRegex(DspError, "peq_linked"):
+                        session.set_peq(7, 5, target, fresh)
+                    self.assertFalse(peer.dsp.received_write)
+                    peer.dsp.config_overrides[394] = pack("<H", 1)
+                    peer.dsp.config_overrides[694] = pack("<H", 8)
+                    with self.assertRaisesRegex(DspError, "peq_unverified"):
+                        session.set_peq(7, 5, target, fresh)
+                    with self.assertRaisesRegex(DspError, "reconnect_required"):
+                        session.read_meters()
+                    self.assertEqual(sum(command == 0x33 for command, _ in peer.dsp.requests), 1)
+
+    def test_compact_usb_peq_remains_unavailable(self):
+        link = SimulatedUsb("DSP204 V0104")
+        session = DspSession(link)
+        before = len(link.dsp.requests)
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.read_peq(4)
+        with self.assertRaisesRegex(DspError, "read_only"):
+            session.set_peq(4, 0, PeqValues(1000, 0, 1, "peak", False), None)
+        self.assertEqual(len(link.dsp.requests), before)
