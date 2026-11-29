@@ -23,7 +23,8 @@ from .preset_ui import PresetEditor, StoreEdit
 from .presets import PresetSlot
 from .protocol import (
     CHANNEL_LINK_FIRMWARES, CHANNELS, CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS,
-    CROSSOVER_MODES, DELAY_STEPS_PER_MS, FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
+    CROSSOVER_MODES, DELAY_STEPS_PER_MS, FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIR_USB_GAIN_CHANNEL,
+    FIRST_OUTPUT, MINI_FIRMWARE,
     ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
     crossover_frequency_word, crossover_link_addresses, crossover_location, decode_label, delay_word, encode_channel_name, gain_word,
     is_meter_only_firmware, meter_channel_indices, supports_compact_crossover, supports_compact_scalars, uses_classic_meters,
@@ -252,6 +253,8 @@ TEXT = {
     "muted": ("Muted", "Stumm"),
     "unmuted": ("Open", "Offen"),
     "read_only": ("Read-only", "Lesemodus"),
+    "fir_usb_gain_scope": ("USB: Out8 gain. Connect over LAN to edit other settings.",
+                           "USB: Gain an Out8. Für weitere Änderungen per LAN verbinden."),
     "meter_only": ("Live meters · read-only", "Live-Pegel · Lesemodus"),
     "meter_compact_controls": ("Live meters · channel controls", "Live-Pegel · Kanalsteuerung"),
     "mini_simulation": ("Mini preset simulation", "Mini-Preset-Simulation"),
@@ -1413,10 +1416,10 @@ class ControllerWindow:
             note = self.tr("read_only")
         elif is_meter_only_firmware(self.firmware.get()) and not self.meters_delayed:
             note = self.tr("meter_compact_controls" if self.compact_scalar_controls() else "meter_only")
-        elif self.mode.get() == "USB":
-            note = self.tr("read_only")
         elif self.meters_delayed:
             note = self.tr("meters_delayed")
+        elif self.mode.get() == "USB":
+            note = self.tr("fir_usb_gain_scope" if self.firmware.get() == FIR_FIRMWARE else "read_only")
         self.mode_note.configure(text=note)
         self.connect_button.configure(text=self.tr("disconnect" if busy else "connect"))
         selected = self.devices.get(self.device.get())
@@ -1430,11 +1433,12 @@ class ControllerWindow:
 
         can_edit = self.can_edit_scalar()
         for index, row in enumerate(self.rows):
-            settings = self.settings[index] if can_edit else Settings(None, None)
-            gain_state = "normal" if settings.gain_db is not None else "disabled"
+            gain = self.can_edit_gain(index) and self.settings[index].gain_db is not None
+            gain_state = "normal" if gain else "disabled"
             row.gain_entry.configure(state=gain_state)
             row.apply_button.configure(state=gain_state)
-            row.mute_button.configure(state="normal" if settings.muted is not None else "disabled")
+            mute = can_edit and self.settings[index].muted is not None
+            row.mute_button.configure(state="normal" if mute else "disabled")
         self._show_cell(self.simulation_button, not busy)
         if busy:
             self.simulation_view.hide()
@@ -1606,8 +1610,14 @@ class ControllerWindow:
             self.compact_scalar_controls() and not self.change_pending and not self.meters_delayed
         )
 
+    def can_edit_gain(self, index):
+        return self.can_edit_scalar() or (
+            index == FIR_USB_GAIN_CHANNEL and self.mode.get() == "USB" and self.firmware.get() == FIR_FIRMWARE
+            and bool(self.settings) and not self.stopped.is_set() and not self.change_pending and not self.meters_delayed
+        )
+
     def apply_gain(self, index):
-        if not self.can_edit_scalar() or self.settings[index].gain_db is None:
+        if not self.can_edit_gain(index) or self.settings[index].gain_db is None:
             return
         try:
             value = float(self.rows[index].gain_input.get().strip().replace(",", "."))

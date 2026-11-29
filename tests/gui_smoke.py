@@ -9,8 +9,8 @@ from tkinter import font, ttk
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from dsp408_controller.links import UsbDevice
-from dsp408_controller.protocol import CHANNELS
+from dsp408_controller.links import HidLink, UsbDevice
+from dsp408_controller.protocol import CHANNELS, FIR_FIRMWARE, FIR_USB_GAIN_CHANNEL
 from dsp408_controller.ui import ControllerWindow
 from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, words as dynamics_words
 from tests.test_compact_meters import set_unlinked_crossovers
@@ -50,7 +50,8 @@ def check_language_switch_with_empty_choices():
         root.destroy()
 
 
-def check_action_icons():
+@patch("dsp408_controller.ui.list_usb_devices", return_value=[])
+def check_action_icons(_devices):
     sizes = []
     for scaling in (1.33, 2.66):
         root = tk.Tk()
@@ -985,8 +986,15 @@ def check_preset_dialog():
             root.destroy()
 
 
+class SimulatedHidLink(SimulatedUsb, HidLink):
+    endpoint = None
+
+    def _send_report(self, data, deadline):
+        self.send(data, deadline)
+
+
 def check_usb_profile(firmware, phase, address, index, q):
-    usb = SimulatedUsb(firmware)
+    usb = SimulatedHidLink(firmware)
     limiter_address, limiter_record = (658, pack("<5H", 15, 49, 499, 2, 167)) if q else (664, pack("<4H", 49, 499, 2, 167))
     usb.dsp.config_overrides = {phase: pack("<HH", 1, 96), address: pack("<HHBB", 170, 300, 10, 20) + q,
                                 limiter_address: limiter_record}
@@ -1002,6 +1010,15 @@ def check_usb_profile(firmware, phase, address, index, q):
             wait(root, app.channel_controls)
             assert app.presets_button.winfo_manager() == ""
             assert app.firmware.get() == firmware
+            editable = [i for i, row in enumerate(app.rows) if row.apply_button.instate(("!disabled",))]
+            assert editable == ([FIR_USB_GAIN_CHANNEL] if firmware == FIR_FIRMWARE else [])
+            assert all(row.mute_button.instate(("disabled",)) for row in app.rows)
+            if editable:
+                out8 = app.rows[FIR_USB_GAIN_CHANNEL]
+                out8.gain_input.set("-4.5")
+                out8.apply_button.invoke()
+                wait(root, lambda: app.status_code[0] == "change_confirmed")
+                assert app.settings[FIR_USB_GAIN_CHANNEL].gain_db == -4.5
             if firmware == "DSP408 V0104":
                 usb.dsp.config_overrides[1436] = pack("<HH", 3, 2)
                 assert app.test_tone_button.winfo_manager() == "grid"
@@ -1096,7 +1113,10 @@ def check_usb_profile(firmware, phase, address, index, q):
                 assert generator.note.get() == "Lesemodus"
             else:
                 assert app.fir_generator_button.winfo_manager() == ""
-            assert set(cmd for cmd, _ in usb.dsp.requests) == {0x10, 0x13, 0x2C, 0x27, 0x40}
+            expected = {0x10, 0x13, 0x2C, 0x27, 0x40}
+            if editable:
+                expected.add(0x34)
+            assert {cmd for cmd, _ in usb.dsp.requests} == expected
             app.connect_button.invoke()
             wait(root, lambda: app.worker is None)
             assert editor.window.state() == "withdrawn"

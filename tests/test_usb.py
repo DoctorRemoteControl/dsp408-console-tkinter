@@ -71,6 +71,48 @@ class UsbTests(unittest.TestCase):
         self.assertFalse(replies)
         self.assertFalse(dsp.received_write)
 
+    def test_fir_usb_out8_gain_requires_ack_and_readback(self):
+        for fault in ("normal", "mismatch", "no-ack", "no-readback"):
+            with self.subTest(fault=fault):
+                dsp = SimulatedDsp("FIR408 V0113P", write_result=fault)
+                replies = deque()
+
+                def write(_fd, report):
+                    request = decode_frame(report[1:report[5] + 9])
+                    reply = dsp.respond(request)
+                    if reply is not None:
+                        replies.append(encode_frame(reply))
+                    return len(report)
+
+                def read(*_args):
+                    if not replies:
+                        raise TimeoutError
+                    return replies.popleft()
+
+                with patch("dsp408_controller.links.wait_hid"), \
+                     patch("dsp408_controller.links.os.write", side_effect=write), \
+                     patch("dsp408_controller.links.os.read", side_effect=read):
+                    session = DspSession(HidLink(17))
+                    dsp.requests.clear()
+                    with self.assertRaisesRegex(DspError, "read_only"):
+                        session.set_gain(10, -4.5)
+                    with self.assertRaisesRegex(DspError, "read_only"):
+                        session.set_mute(11, False)
+                    self.assertEqual(dsp.requests, [])
+                    if fault == "no-ack":
+                        with self.assertRaisesRegex(DspError, "write_unacknowledged"):
+                            session.set_gain(11, -4.5)
+                    elif fault == "no-readback":
+                        with self.assertRaisesRegex(DspError, "readback_failed"):
+                            session.set_gain(11, -4.5)
+                    else:
+                        self.assertEqual(session.set_gain(11, -4.5), fault == "normal")
+                        self.assertEqual(session.settings[11].gain_db, -4.5 if fault == "normal" else -6.0)
+                    expected = [(0x34, (11, 235, 0))]
+                    if fault != "no-ack":
+                        expected.append((0x27, (28,)))
+                    self.assertEqual(dsp.requests, expected)
+
     def test_usb_rejects_regular_file_before_ioctl_can_validate_it(self):
         import fcntl
 

@@ -14,7 +14,10 @@ from pathlib import Path
 from time import monotonic
 from typing import Protocol
 
-from .protocol import MINI_CHANNEL_COUNT, MINI_FIRMWARE, START, DspError, FrameDecoder, decode_frame, encode_frame
+from .protocol import (
+    FIR_FIRMWARE, FIR_USB_GAIN_CHANNEL, MINI_CHANNEL_COUNT, MINI_FIRMWARE, START,
+    DspError, FrameDecoder, decode_frame, encode_frame,
+)
 
 USB_NODE = re.compile(r"hidraw[0-9]+")
 USB_ID = "HID_ID=0003:00000168:00000821"
@@ -209,6 +212,13 @@ class HidLink:
         simple = len(data) == 4 and data[:3] == b"\x00\x01\x01" and data[3] in (0x10, 0x13, 0x2C, 0x40)
         block = len(data) == 5 and data[:4] == b"\x00\x01\x02\x27" and data[4] < 32
         if not (simple or block):
+            raise DspError("unsupported_usb_request")
+        self._send_report(data, deadline)
+
+    def send_fir_out8_gain(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        prefix = bytes((0, 1, 4, 0x34, FIR_USB_GAIN_CHANNEL))
+        if (firmware != FIR_FIRMWARE or len(data) != 7 or not data.startswith(prefix)
+                or int.from_bytes(data[5:], "little") > 400):
             raise DspError("unsupported_usb_request")
         self._send_report(data, deadline)
 

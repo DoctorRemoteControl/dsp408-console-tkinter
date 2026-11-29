@@ -55,7 +55,7 @@ store offline, disconnect and open **Mini preset simulation**.
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
 | DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and read-only settings, including crossovers, channel links and test tone |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters and read-only settings, including output crossovers and channel links |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, settings reads including output crossovers and channel links, and verified Out8 gain edits |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone |
@@ -324,6 +324,10 @@ V0113P. Over USB, **Channel settings** shows crossovers on every physical
 channel on DSP204, DSP206 and DSP408 V0104/V0104P, and on FIR408 V0113P
 outputs. USB reads the configuration blocks needed for the displayed
 settings and uses the device's physical channel IDs.
+
+On FIR408 V0113P, the Out8 row lets you set gain over USB. The app waits
+for the DSP acknowledgement and reads the stored gain back. For other
+FIR408 settings edits, connect over LAN.
 
 ## Verify
 

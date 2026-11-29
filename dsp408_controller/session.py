@@ -1,4 +1,4 @@
-"""DSP startup, metering and verified LAN control."""
+"""DSP startup, metering and verified device control."""
 
 from collections.abc import Callable
 from dataclasses import replace
@@ -30,7 +30,8 @@ from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_
 from .protocol import (
     ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_LINK_FIRMWARES, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
     CLASSIC_PROFILE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
-    FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS,
+    FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIR_USB_GAIN_CHANNEL, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK,
+    MINI_METER_BLOCKS,
     MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
     ActivePreset, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
     _read_field, channel_link_addresses, classic_meter_blocks, compact_crossover_link_addresses,
@@ -293,7 +294,7 @@ class DspSession:
         optional: bool = False, retry: bool = True,
         timeout: float | None = None,
         on_delayed: Callable[[], None] | None = None, compact_edit: bool = False,
-        link_edit: bool = False, strict_reply: bool = False,
+        link_edit: bool = False, strict_reply: bool = False, usb_out8_gain: bool = False,
     ) -> bytes:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
@@ -322,13 +323,14 @@ class DspSession:
         payload = bytes((0, 1, len(args) + 1, command, *args))
         return self._exchange(payload, expected, matches=matches, optional=optional, attempts=attempts,
                               timeout=timeout, on_delayed=on_delayed, strict_reply=strict_reply,
-                              mini_link_edit=checked_link_edit and isinstance(self.link, HidLink))
+                              mini_link_edit=checked_link_edit and isinstance(self.link, HidLink),
+                              usb_out8_gain=usb_out8_gain)
 
     def _exchange(
         self, payload: bytes, expected: int, *, matches: Callable[[bytes], bool] | None = None,
         optional: bool = False, attempts: int = 1,
         timeout: float | None = None, on_delayed: Callable[[], None] | None = None, strict_reply: bool = False,
-        mini_link_edit: bool = False,
+        mini_link_edit: bool = False, usb_out8_gain: bool = False,
     ) -> bytes:
         command = payload[3]
         for attempt in range(attempts):
@@ -336,7 +338,9 @@ class DspSession:
             window = STARTUP_READ_TIMEOUT if optional else REQUEST_TIMEOUT
             deadline = monotonic() + (window if timeout is None else timeout)
             try:
-                if mini_link_edit:
+                if usb_out8_gain and isinstance(self.link, HidLink):
+                    self.link.send_fir_out8_gain(payload, deadline, firmware=self.firmware)
+                elif mini_link_edit:
                     self.link.send_mini_link_edit(payload, deadline, firmware=self.firmware)
                 else:
                     self.link.send(payload, deadline)
@@ -473,12 +477,16 @@ class DspSession:
             raise DspError("invalid_channel")
 
     def set_gain(self, index: int, value: float) -> bool:
-        self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
+        usb_out8_gain = (
+            isinstance(self.link, HidLink) and self.firmware == FIR_FIRMWARE and index == FIR_USB_GAIN_CHANNEL
+        )
+        self._check_channel(index, editing=not usb_out8_gain, compact_edit=self.compact_scalars)
         raw = gain_word(value)
         if self.compact_scalars:
             return self._apply_compact_scalar(index, 0x34, raw)
         block = PROFILES[self.firmware].gain_addresses[index] // BLOCK_SIZE
-        return self._apply(index, 0x34, tuple(raw.to_bytes(2, "little")), block, "gain_db", gain_from_word(raw))
+        return self._apply(index, 0x34, tuple(raw.to_bytes(2, "little")), block, "gain_db", gain_from_word(raw),
+                           usb_out8_gain=usb_out8_gain)
 
     def set_mute(self, index: int, muted: bool) -> bool:
         self._check_channel(index, editing=True, compact_edit=self.compact_scalars)
@@ -1225,10 +1233,11 @@ class DspSession:
 
     def _apply(
         self, index: int, command: int, args: tuple[int, ...], block: int, field: str, expected: float | bool,
+        *, usb_out8_gain: bool = False,
     ) -> bool:
         if getattr(self.settings[index], field) is None:
             raise DspError("unknown_setting", CHANNELS[index])
-        self._write_and_refresh(index, command, args, (block,))
+        self._write_and_refresh(index, command, args, (block,), usb_out8_gain=usb_out8_gain)
         return getattr(self.settings[index], field) == expected
 
     def _read_blocks(self, blocks: range | tuple[int, ...]) -> dict[int, bytes]:
@@ -1264,12 +1273,13 @@ class DspSession:
 
     def _write_and_refresh(
         self, index: int, command: int, args: tuple[int, ...], blocks: range | tuple[int, ...],
-        *, selector: int | None = None,
+        *, selector: int | None = None, usb_out8_gain: bool = False,
     ) -> None:
         self._prepare_write()
         try:
             self._query(command, (index if selector is None else selector, *args), reply_command=0x01,
-                        matches=lambda data: len(data) == 4, compact_edit=selector is not None)
+                        matches=lambda data: len(data) == 4, compact_edit=selector is not None,
+                        usb_out8_gain=usb_out8_gain)
         except InterruptedError:
             raise
         except (DspError, OSError) as exc:
