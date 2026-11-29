@@ -41,8 +41,14 @@ python3 -m venv .venv
   sudo setfacl -m "u:$(id -un):rw" /dev/hidrawN
   ```
 
-Use one active controller session per DSP. You can try preset recall and
-store without connecting a device. [Mini preset simulation](#mini-preset-simulation)
+Use one active controller session per DSP.
+
+For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux. The meter
+view shows four inputs and four outputs. Open **Mini USB settings** to read
+channel settings and the preset directory, or **Channel links** to make a
+group change that the app verifies by reading it back. To try preset recall and
+store offline, disconnect and open **Mini preset simulation**.
+[Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
 ## Firmware support
 
@@ -53,7 +59,7 @@ store without connecting a device. [Mini preset simulation](#mini-preset-simulat
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone |
-| `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters, channel link edits and read-only settings and preset directory |
+| `4x4MINI V010` and `4x4MINIPRO V010` | USB HID connection required | Live meters, read-only settings and preset directory, and checked channel link edits |
 
 ### DSP408 V0104P
 
