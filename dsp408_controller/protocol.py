@@ -352,7 +352,17 @@ def compact_crossover_link_addresses(firmware: str, channel: int) -> tuple[int, 
     return tuple(394 + 100 * output for output in range(COMPACT_METER_LAYOUTS[firmware].output_count))
 
 
-def compact_crossover_unlinked(links: tuple[int | None, ...], channel: int) -> bool:
+def crossover_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
+    if firmware == CLASSIC_FIRMWARE:
+        if channel < FIRST_OUTPUT:
+            return (154, 294, 434, 574)
+        return (678, 782, 886, 990, 1094, 1198, 1302, 1406)
+    if supports_compact_crossover(firmware):
+        return compact_crossover_link_addresses(firmware, channel)
+    return ()
+
+
+def is_independent_link_target(links: tuple[int | None, ...], channel: int) -> bool:
     target = channel if channel < FIRST_OUTPUT else channel - FIRST_OUTPUT
     if links[target] != 1 << target:
         return False

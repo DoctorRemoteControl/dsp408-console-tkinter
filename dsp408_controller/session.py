@@ -28,10 +28,12 @@ from .protocol import (
     FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS, MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
     ActivePreset, CrossoverPair, DspError, FirMode, Meter, Settings,
     _read_field, classic_meter_blocks, compact_crossover_link_addresses,
-    compact_crossover_unlinked, compact_gain_address, compact_mute_address, compact_scalar_blocks,
-    crossover_blocks, crossover_frequency_word, crossover_location, decode_active_preset_name, decode_compact_scalars,
+    compact_gain_address, compact_mute_address, compact_scalar_blocks,
+    crossover_blocks, crossover_frequency_word, crossover_link_addresses, crossover_location,
+    decode_active_preset_name, decode_compact_scalars,
     decode_crossover, decode_fir_mode, decode_label, decode_meters, decode_mini_meters, decode_settings,
-    delay_word, encode_channel_name, fir_mode_address, gain_from_word, gain_word, identify, is_meter_only_firmware, is_reply,
+    delay_word, encode_channel_name, fir_mode_address, gain_from_word, gain_word, identify, is_independent_link_target,
+    is_meter_only_firmware, is_reply,
     meter_channel_indices, read_channel_name_records, read_word, required_blocks, supports_compact_crossover,
     supports_compact_scalars,
 )
@@ -432,7 +434,7 @@ class DspSession:
             raise DspError("invalid_crossover_mode")
         frequency = crossover_frequency_word(hz)
         address, size = location
-        link_addresses = compact_crossover_link_addresses(self.firmware, index) if compact else ()
+        link_addresses = crossover_link_addresses(self.firmware, index)
         blocks = tuple(dict.fromkeys((
             *range(address // BLOCK_SIZE, (address + size - 1) // BLOCK_SIZE + 1),
             *(link // BLOCK_SIZE for link in link_addresses),
@@ -451,7 +453,7 @@ class DspSession:
         if before is None or not before[selected_pass].writable:
             raise DspError("unknown_setting", CHANNELS[index])
         links = tuple(read_word(address, self._blocks) for address in link_addresses)
-        if compact and not compact_crossover_unlinked(links, index):
+        if link_addresses and not is_independent_link_target(links, index):
             raise DspError("crossover_linked", CHANNELS[index])
         updated = replace(before[selected_pass], frequency_raw=frequency, mode=mode)
         expected = (updated, before[1]) if selected_pass == 0 else (before[0], updated)
@@ -462,7 +464,9 @@ class DspSession:
         selector = index - 2 if compact and index >= FIRST_OUTPUT else index
         self._write_and_refresh(index, command, args, blocks, selector=selector if compact else None)
         verified = decode_crossover(location, self._blocks) == expected
-        if compact and (not verified or links != tuple(read_word(address, self._blocks) for address in link_addresses)):
+        if link_addresses and (
+            not verified or links != tuple(read_word(address, self._blocks) for address in link_addresses)
+        ):
             self._needs_reconnect = True
             raise DspError("crossover_unverified", CHANNELS[index])
         return verified
@@ -725,7 +729,7 @@ class DspSession:
             raise DspError("reconnect_required", CHANNELS[index]) from exc
         if before != baseline:
             return "stale", before
-        if not compact_crossover_unlinked(links, index):
+        if not is_independent_link_target(links, index):
             raise DspError("dynamics_linked", CHANNELS[index])
 
         encoded = bytes(target.write_args())
@@ -1002,7 +1006,7 @@ class DspSession:
         if state is None:
             raise DspError("unknown_setting", CHANNELS[index])
         links = tuple(read_word(link, before_blocks) for link in link_addresses)
-        if not compact_crossover_unlinked(links, index):
+        if not is_independent_link_target(links, index):
             raise DspError("peq_linked", CHANNELS[index])
 
         expected = compact_peq_expected(state, band, target)
@@ -1041,7 +1045,7 @@ class DspSession:
         if before is None or before != baseline:
             raise DspError("scalar_changed", CHANNELS[index])
         links = tuple(read_word(link, self._blocks) for link in link_addresses)
-        if not compact_crossover_unlinked(links, index):
+        if not is_independent_link_target(links, index):
             raise DspError("scalar_linked", CHANNELS[index])
 
         expected = bytearray(before)

@@ -16,6 +16,20 @@ def reply(command, data=b""):
     return bytes((1, 0, len(data) + 1, command)) + data
 
 
+CLASSIC_INPUT_LINKS = (154, 294, 434, 574)
+CLASSIC_OUTPUT_LINKS = (678, 782, 886, 990, 1094, 1198, 1302, 1406)
+
+
+def set_classic_link_bank(dsp, addresses, words):
+    for address, word in zip(addresses, words, strict=True):
+        dsp.config_overrides[address] = struct.pack("<H", word)
+
+
+def set_unlinked_classic_crossovers(dsp):
+    for addresses in (CLASSIC_INPUT_LINKS, CLASSIC_OUTPUT_LINKS):
+        set_classic_link_bank(dsp, addresses, (1 << index for index in range(len(addresses))))
+
+
 class SimulatedDsp:
     def __init__(self, firmware, drop_replies=(), write_result="normal"):
         self.dropped_replies = Counter(drop_replies)
@@ -261,7 +275,13 @@ class SimulatedDsp:
                     if self.fir:
                         record[6 + selected] = value[3]
                 if self.write_result == "paired-mismatch":
-                    record[6 + (1 - selected)] += 1
+                    if self.fir:
+                        record[6 + (1 - selected)] += 1
+                    else:
+                        record[2 * (1 - selected)] ^= 1
+                if self.write_result == "classic-crossover-links":
+                    self.config_overrides[678] = struct.pack("<H", 0x81)
+                    self.config_overrides[1406] = struct.pack("<H", 0)
                 self.config_overrides[start] = bytes(record)
             return None if self.write_result == "no-ack" else reply(1)
         if command == 0x12:
@@ -844,15 +864,66 @@ class SessionTests(unittest.TestCase):
                     session.set_delay(0, 5)
 
     def test_v0104_crossover_uses_six_byte_record_on_inputs_and_split_outputs(self):
-        with LoopbackDsp("DSP408 V0104") as peer, TcpLink.open(*peer.server_address) as link:
-            session = DspSession(link)
-            self.assertIsNone(session.crossovers[0][0].q_raw)
-            self.assertTrue(session.set_crossover(0, 0, 1000, 10, session.crossovers[0]))
-            self.assertEqual(peer.dsp.requests[-3:], [(0x27, (2,)), (0x32, (0, 170, 0, 10)), (0x27, (2,))])
-            self.assertTrue(session.set_crossover(5, 1, 20160, 20, session.crossovers[5]))
-            self.assertEqual(peer.dsp.requests[-5:], [
-                (0x27, (13,)), (0x27, (14,)), (0x31, (5, 44, 1, 20)), (0x27, (13,)), (0x27, (14,)),
-            ])
+        with LoopbackDsp("DSP408 V0104") as peer:
+            set_unlinked_classic_crossovers(peer.dsp)
+            with TcpLink.open(*peer.server_address) as link:
+                session = DspSession(link)
+                self.assertIsNone(session.crossovers[0][0].q_raw)
+                for index, selected, hz, mode, wire, block_ids in (
+                    (0, 0, 1000, 10, (0x32, (0, 170, 0, 10)), (2, 3, 5, 8, 11)),
+                    (5, 1, 20160, 20, (0x31, (5, 44, 1, 20)), (13, 14, 15, 17, 19, 21, 23, 26, 28)),
+                ):
+                    with self.subTest(index=index):
+                        start = len(peer.dsp.requests)
+                        reads = [(0x27, (block,)) for block in block_ids]
+                        before = session.crossovers[index]
+                        self.assertTrue(session.set_crossover(index, selected, hz, mode, before))
+                        self.assertEqual(peer.dsp.requests[start:], [*reads, wire, *reads])
+                        self.assertEqual(session.crossovers[index][1 - selected], before[1 - selected])
+
+    def test_v0104_crossover_rejects_linked_and_invalid_bank_before_writing(self):
+        with LoopbackDsp("DSP408 V0104") as peer:
+            set_unlinked_classic_crossovers(peer.dsp)
+            with TcpLink.open(*peer.server_address) as link:
+                session = DspSession(link)
+                set_classic_link_bank(peer.dsp, CLASSIC_INPUT_LINKS, (3, 0, 4, 8))
+                set_classic_link_bank(peer.dsp, CLASSIC_OUTPUT_LINKS, (3, 0, 4, 8, 16, 32, 64, 128))
+                for index in (0, 1, 4, 5):
+                    for selected in (0, 1):
+                        with self.subTest(index=index, selected=selected):
+                            with self.assertRaisesRegex(DspError, "crossover_linked"):
+                                session.set_crossover(index, selected, 1000, 10, session.crossovers[index])
+                peer.dsp.config_overrides[1406] = struct.pack("<H", 0x0180)
+                with self.assertRaisesRegex(DspError, "crossover_linked"):
+                    session.set_crossover(6, 0, 1000, 10, session.crossovers[6])
+                self.assertFalse(peer.dsp.received_write)
+                self.assertTrue(session.set_crossover(2, 0, 1000, 10, session.crossovers[2]))
+
+    def test_v0104_stale_crossover_refreshes_pair_without_writing(self):
+        with LoopbackDsp("DSP408 V0104") as peer:
+            set_unlinked_classic_crossovers(peer.dsp)
+            with TcpLink.open(*peer.server_address) as link:
+                session = DspSession(link)
+                baseline = session.crossovers[5]
+                peer.dsp.config_overrides[698] = struct.pack("<HHBB", 0, 170, 0, 10)
+                with self.assertRaisesRegex(DspError, "crossover_changed"):
+                    session.set_crossover(5, 0, 1000, 10, baseline)
+                self.assertFalse(peer.dsp.received_write)
+                self.assertEqual(session.crossovers[5][1].frequency_raw, 170)
+                self.assertEqual(len(session.read_meters()), 12)
+
+    def test_v0104_crossover_verifies_full_bank_and_pair_without_retrying(self):
+        for behavior in ("mismatch", "paired-mismatch", "classic-crossover-links"):
+            with self.subTest(behavior=behavior), LoopbackDsp("DSP408 V0104", write_result=behavior) as peer:
+                set_unlinked_classic_crossovers(peer.dsp)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    with self.assertRaisesRegex(DspError, "crossover_unverified"):
+                        session.set_crossover(5, 1, 1000, 10, session.crossovers[5])
+                    with self.assertRaisesRegex(DspError, "reconnect_required"):
+                        session.set_crossover(5, 1, 1000, 10, session.crossovers[5])
+                    self.assertEqual([req for req in peer.dsp.requests if req[0] in (0x31, 0x32)],
+                                     [(0x31, (5, 170, 0, 10))])
 
     def test_v0104_timing_truncates_and_reads_next_block_at_boundary(self):
         with LoopbackDsp("DSP408 V0104") as peer, TcpLink.open(*peer.server_address) as link:

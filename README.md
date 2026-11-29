@@ -122,7 +122,9 @@ Filter frequency is quantized to the device's steps.
 When saving a filter, the app first reads both filters and checks that
 they match the editor's starting values. If the DSP has changed, the
 editor displays the current values for review. Each crossover write
-verifies both filters from the DSP. FIR408 V0113P writes also preserve
+verifies both filters from the DSP. DSP408 V0104 crossover edits require
+an unlinked target and verify that every link setting in its input or output
+bank is identical after the write. FIR408 V0113P writes preserve
 the selected filter's hidden Q index and verify both indices.
 
 Open **Parametric EQ** to load the selected channel's eight input or nine
