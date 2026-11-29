@@ -181,14 +181,14 @@ class LimiterEditor:
         else:
             self.ratio.grid_remove()
             self.ratio_label.grid_remove()
-        usb = controller.mode.get() == "USB"
-        self.note.set(controller.tr("read_only") if usb else
+        read_only = controller.dynamics_read_only()
+        self.note.set(controller.tr("read_only") if read_only else
                       controller.tr("limiter_outside_range") if row is not None and not row.writable else "")
-        if not usb and row is not None and row.writable:
+        if not read_only and row is not None and row.writable:
             self.form.grid()
         else:
             self.form.grid_remove()
-        editable = not usb and controller.can_edit_dynamics() and self.target_selected() and row is not None and row.writable
+        editable = controller.can_edit_dynamics() and self.target_selected() and row is not None and row.writable
         for widget in (*self.entries, self.apply_button):
             widget.configure(state="normal" if editable else "disabled")
         self.ratio.configure(state="readonly" if editable and fir else "disabled")

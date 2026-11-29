@@ -193,7 +193,7 @@ class CompressorEditor:
 
     def update_controls(self):
         controller = self.controller
-        usb = controller.mode.get() == "USB"
+        read_only = controller.dynamics_read_only()
         row = self.active_row()
         self.window.title(self.title())
         self.refresh.configure(state="normal" if controller.can_request_dynamics() else "disabled")
@@ -203,14 +203,14 @@ class CompressorEditor:
                 widget.grid()
             else:
                 widget.grid_remove()
-        if row is not None and row.writable and not usb:
+        if row is not None and row.writable and not read_only:
             self.form.grid()
         else:
             self.form.grid_remove()
-        self.note.set(controller.tr("read_only") if usb else
+        self.note.set(controller.tr("read_only") if read_only else
                       controller.tr("compressor_unavailable") if row is None and self.rows else
                       controller.tr("limiter_outside_range") if row is not None and not row.writable else "")
-        editable = not usb and controller.can_edit_dynamics() and self.target_selected() and row is not None and row.writable
+        editable = controller.can_edit_dynamics() and self.target_selected() and row is not None and row.writable
         for widget in (*self.entries, self.apply_button):
             widget.configure(state="normal" if editable else "disabled")
         self.ratio.configure(state="readonly" if editable else "disabled")

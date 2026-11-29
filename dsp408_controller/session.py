@@ -24,12 +24,12 @@ from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limite
 from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_name, slot_count
 from .protocol import (
     ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
-    CLASSIC_PROFILE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
+    CLASSIC_PROFILE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
     FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS, MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
     ActivePreset, CrossoverPair, DspError, FirMode, Meter, Settings,
-    _read_field, classic_meter_blocks, compact_crossover_blocks, compact_crossover_link_addresses,
+    _read_field, classic_meter_blocks, compact_crossover_link_addresses,
     compact_crossover_unlinked, compact_gain_address, compact_mute_address, compact_scalar_blocks,
-    crossover_frequency_word, crossover_location, decode_active_preset_name, decode_compact_scalars,
+    crossover_blocks, crossover_frequency_word, crossover_location, decode_active_preset_name, decode_compact_scalars,
     decode_crossover, decode_fir_mode, decode_label, decode_meters, decode_mini_meters, decode_settings,
     delay_word, encode_channel_name, fir_mode_address, gain_from_word, gain_word, identify, is_meter_only_firmware, is_reply,
     meter_channel_indices, read_channel_name_records, read_word, required_blocks, supports_compact_crossover,
@@ -72,10 +72,10 @@ class DspSession:
             if mini and not link.usb:
                 raise DspError("mini_usb_only")
             meter_blocks = MINI_METER_BLOCKS if mini else classic_meter_blocks(self.firmware)
-            blocks = meter_blocks + compact_crossover_blocks(self.firmware)
+            blocks = meter_blocks + crossover_blocks(self.firmware)
             if self.compact_scalars:
-                blocks = tuple(dict.fromkeys((*blocks, *compact_scalar_blocks(self.firmware))))
-            self._blocks = self._read_blocks(blocks)
+                blocks += compact_scalar_blocks(self.firmware)
+            self._blocks = self._read_blocks(tuple(dict.fromkeys(blocks)))
             self.channel_name_records = (None,) * len(CHANNELS)
             self.settings = (decode_compact_scalars(self.firmware, self._blocks) if self.compact_scalars
                              else (Settings(None, None),) * len(CHANNELS))
@@ -128,8 +128,6 @@ class DspSession:
 
     @property
     def crossovers(self) -> tuple[CrossoverPair | None, ...]:
-        if self.meter_only and not supports_compact_crossover(self.firmware):
-            return (None,) * len(CHANNELS)
         return tuple(
             decode_crossover(location, self._blocks) if (location := crossover_location(self.firmware, index)) else None
             for index in range(len(CHANNELS))
@@ -310,10 +308,13 @@ class DspSession:
             self._needs_reconnect = True
             raise
 
-    def _check_channel(self, index: int, *, editing: bool = False, compact_edit: bool = False) -> None:
+    def _check_channel(
+        self, index: int, *, editing: bool = False, compact_edit: bool = False, allow_read_only: bool = False,
+    ) -> None:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
-        if (self.meter_only and not compact_edit) or (editing and self.link.usb):
+        restricted_read = allow_read_only and not editing
+        if (self.meter_only and not (compact_edit or restricted_read)) or (editing and self.link.usb):
             raise DspError("read_only")
         if editing and self._needs_meter_after_preset:
             raise DspError("preset_waiting_for_meter")
@@ -536,8 +537,12 @@ class DspSession:
         self._test_tone = actual
         return actual
 
+    def _check_dynamics_read(self, index: int) -> None:
+        self._check_channel(index, compact_edit=self.compact_dynamics,
+                            allow_read_only=self.firmware == CLASSIC_READ_ONLY_FIRMWARE)
+
     def read_gates(self) -> tuple[GateState | None, ...]:
-        self._check_channel(0, compact_edit=self.compact_dynamics)
+        self._check_dynamics_read(0)
         blocks = self._read_blocks(gate_blocks(self.firmware))
         return tuple(decode_gate(self.firmware, index, blocks) for index in gate_indices(self.firmware))
 
@@ -568,7 +573,7 @@ class DspSession:
 
     def read_compressors(self) -> tuple[CompressorState | None, ...]:
         indices = compressor_indices(self.firmware)
-        self._check_channel(indices.start, compact_edit=self.compact_dynamics)
+        self._check_dynamics_read(indices.start)
         blocks = self._read_dynamics_blocks(compressor_blocks(self.firmware))
         return tuple(decode_compressor(self.firmware, index, blocks) for index in indices)
 
@@ -660,7 +665,7 @@ class DspSession:
         return ("verified" if actual == target else "mismatch"), actual
 
     def read_limiters(self) -> tuple[LimiterState | None, ...]:
-        self._check_channel(FIRST_OUTPUT, compact_edit=self.compact_dynamics)
+        self._check_dynamics_read(FIRST_OUTPUT)
         blocks = self._read_dynamics_blocks(limiter_blocks(self.firmware))
         return tuple(decode_limiter(self.firmware, index, blocks) for index in limiter_indices(self.firmware))
 
@@ -1061,7 +1066,7 @@ class DspSession:
 
     def _read_dynamics_blocks(self, blocks: tuple[int, ...]) -> dict[int, bytes]:
         fresh = self._read_blocks(blocks)
-        if self.firmware == CLASSIC_FIRMWARE or self.compact_dynamics:
+        if self.firmware in (CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE) or self.compact_dynamics:
             self._blocks.update(fresh)
         return fresh
 

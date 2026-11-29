@@ -16,6 +16,7 @@ from tests.test_compact_dynamics import fixture as compact_dynamics_fixture, wor
 from tests.test_compact_meters import set_unlinked_crossovers
 from tests.test_session import LoopbackDsp, SimulatedUsb
 from tests.test_tone import tone_fixture
+from tests.test_v0104p_readback import FIRMWARE as V0104P, populate_v0104p_configuration
 
 
 def wait(root, condition):
@@ -211,30 +212,74 @@ def check_mini_meter_view():
 
 
 def check_v0104p_meter_view():
-    with LoopbackDsp("DSP408 V0104P") as peer:
-        peer.dsp.config_overrides[654] = pack("<H", 1)
-        peer.dsp.meter_overrides = {0: bytes.fromhex("35 3f 3a 35 3f 3b 35 3f 3c"), 36: b"\x01"}
-        root = tk.Tk()
-        app = ControllerWindow(root)
-        try:
-            app.language_choice.set("Deutsch")
-            app.change_language()
-            app.host.set(peer.server_address[0])
-            app.port.set(str(peer.server_address[1]))
-            app.connect_button.invoke()
-            wait(root, lambda: app.firmware.get() == "DSP408 V0104P")
-            assert app.mode_note.cget("text") == "Live-Pegel · Lesemodus"
-            assert [row.flags.get() for row in app.rows[:5]] == ["", "CLIP?", "CLIP", "", "LIM"]
-            assert all(row.apply_button.instate(("disabled",)) and row.mute_button.instate(("disabled",))
-                       for row in app.rows)
-            assert app.editor_button.winfo_manager() == ""
-            assert app.presets_button.winfo_manager() == ""
-            app.connect_button.invoke()
-            wait(root, lambda: app.worker is None)
-            assert {command for command, _ in peer.dsp.requests} == {0x10, 0x13, 0x27, 0x40}
-        finally:
-            root.after_cancel(app.poll_after)
-            root.destroy()
+    for transport in ("LAN", "USB"):
+        with LoopbackDsp(V0104P) as peer:
+            usb = SimulatedUsb(V0104P)
+            dsp = usb.dsp if transport == "USB" else peer.dsp
+            populate_v0104p_configuration(dsp)
+            dsp.meter_overrides = {0: bytes.fromhex("35 3f 3a 35 3f 3b 35 3f 3c"), 36: b"\x01"}
+            device = UsbDevice("/dev/hidraw99", "Simulated DSP", True)
+            with patch("dsp408_controller.ui.list_usb_devices", return_value=[device]), \
+                 patch("dsp408_controller.ui.HidLink.open", return_value=nullcontext(usb)):
+                root = tk.Tk()
+                app = ControllerWindow(root)
+                try:
+                    app.language_choice.set("Deutsch")
+                    app.change_language()
+                    app.host.set(peer.server_address[0])
+                    app.port.set(str(peer.server_address[1]))
+                    app.mode.set(transport)
+                    app.change_mode()
+                    app.connect_button.invoke()
+                    wait(root, lambda: app.firmware.get() == V0104P)
+                    assert app.mode_note.cget("text") == "Live-Pegel · Lesemodus"
+                    assert [row.flags.get() for row in app.rows[:5]] == ["", "CLIP?", "CLIP", "", "LIM"]
+                    assert all(row.apply_button.instate(("disabled",)) and row.mute_button.instate(("disabled",))
+                               for row in app.rows)
+                    assert all(button.winfo_manager() == "" for button in (
+                        app.eq_button, app.routing_button, app.presets_button, app.test_tone_button,
+                    ))
+                    assert app.editor_button.winfo_manager() == "grid"
+                    app.editor_button.invoke()
+                    editor = app.editor
+                    assert editor.channel.cget("values") == CHANNELS
+                    assert editor.channel.instate(("readonly",))
+                    assert editor.read_only_label.cget("text") == "Lesemodus"
+                    assert editor.filters.winfo_manager() == "grid"
+                    assert editor.modes[0].get() == "BW6"
+                    assert editor.modes[1].get() == "LR24"
+                    editor.channel.current(11)
+                    editor.channel.event_generate("<<ComboboxSelected>>")
+                    root.update()
+                    assert editor.modes[0].get() == "BS30"
+                    assert editor.modes[1].get() == "LR24"
+                    assert all(entry.instate(("readonly",)) for entry in editor.frequencies)
+                    assert all(button.winfo_manager() == "" and button.instate(("disabled",))
+                               for button in editor.filter_buttons)
+                    assert all(widget.winfo_manager() == "" for widget in (*editor.delay_widgets, *editor.polarity_widgets))
+                    editor.hide()
+
+                    for button, dialog, labels, first_threshold in (
+                        (app.gates_button, app.gates, CHANNELS[:4], -70),
+                        (app.compressors_button, app.compressors, CHANNELS[4:], -30),
+                        (app.limiters_button, app.limiters, CHANNELS[4:], -20),
+                    ):
+                        assert button.winfo_manager() == "grid"
+                        button.invoke()
+                        wait(root, lambda: len(dialog.rows) == len(labels))
+                        assert dialog.rows[0].values.threshold_db == first_threshold
+                        assert [dialog.table.item(row, "values")[0] for row in dialog.table.get_children()] == list(labels)
+                        assert dialog.note.get() == "Lesemodus"
+                        assert dialog.form.winfo_manager() == ""
+                        assert dialog.apply_button.instate(("disabled",))
+                        dialog.hide()
+
+                    app.connect_button.invoke()
+                    wait(root, lambda: app.worker is None)
+                    assert {command for command, _ in dsp.requests} == {0x10, 0x13, 0x27, 0x40}
+                finally:
+                    root.after_cancel(app.poll_after)
+                    root.destroy()
 
 
 def check_compact_meter_view():

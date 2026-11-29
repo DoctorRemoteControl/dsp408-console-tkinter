@@ -147,22 +147,22 @@ class GateEditor:
 
     def update_controls(self):
         controller = self.controller
-        usb = controller.mode.get() == "USB"
+        read_only = controller.dynamics_read_only()
         row = self.active_row()
         self.refresh.configure(state="normal" if controller.can_request_dynamics() else "disabled")
-        if row is not None and not usb:
+        if row is not None and not read_only:
             self.form.grid()
         else:
             self.form.grid_remove()
         note = ""
-        if usb:
+        if read_only:
             note = controller.tr("read_only")
         elif row is None and self.rows:
             note = controller.tr("gate_unavailable")
         elif row is not None and (row.release_raw < 9 or row.hold_raw < 9):
             note = controller.tr("gate_short_time")
         self.note.set(note)
-        editable = not usb and controller.can_edit_dynamics() and self.target_selected() and row is not None
+        editable = controller.can_edit_dynamics() and self.target_selected() and row is not None
         for widget in (*self.entries, self.apply_button):
             widget.configure(state="normal" if editable else "disabled")
 

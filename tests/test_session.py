@@ -395,7 +395,7 @@ class SessionTests(unittest.TestCase):
         session.read_limiters()
         self.assertTrue(session.read_meters()[11].panel_limit)
 
-    def test_v0104p_reads_meters_and_rejects_settings_on_lan_and_usb(self):
+    def test_v0104p_reads_meters_and_rejects_unsupported_operations(self):
         firmware = "DSP408 V0104P"
         for usb in (False, True):
             with self.subTest(usb=usb), LoopbackDsp(firmware) as peer:
@@ -415,15 +415,36 @@ class SessionTests(unittest.TestCase):
                     self.assertIsNone(session.active_preset)
                     requests = list(dsp.requests)
                     self.assertEqual(requests, [(0x10, ()), (0x13, ())]
-                                     + [(0x27, (block,)) for block in range(13, 28, 2)] + [(0x40, ())])
+                                     + [(0x27, (block,)) for block in (*range(13, 28, 2), 2, 5, 8, 11, *range(14, 27, 2))]
+                                     + [(0x40, ())])
                     for method, args in (
                         (session.set_gain, (0, -12)), (session.set_mute, (0, True)),
-                        (session.set_delay, (0, 20)), (session.set_fir_generator, (0, None, None)),
+                        (session.set_delay, (0, 20)), (session.set_polarity, (0, True)),
+                        (session.set_channel_name, (0, "A", b"Original")),
+                        (session.set_crossover, (0, 0, 1000, 1, session.crossovers[0])),
+                        (session.set_gate, (0, None, None)), (session.set_compressor, (4, None, None)),
+                        (session.set_limiter, (4, None, None)), (session.set_peq, (0, 0, None, None)),
+                        (session.set_route, (4, 1, None)), (session.set_matrix_gain, (4, 0, -12, None)),
+                        (session.set_fir_mode, (4, "fir", "iir")), (session.set_fir_generator, (4, None, None)),
+                        (session.set_test_tone, (1,)),
                         (session.recall_preset, (None,)), (session.read_presets, ()),
-                        (session.read_gates, ()), (session.read_limiters, ()),
+                        (session.read_peq, (0,)), (session.read_matrix, ()), (session.read_test_tone, ()),
+                        (session.read_fir_generators, ()), (session.read_fir_coefficients, (0,)),
                     ):
                         with self.subTest(method=method.__name__), self.assertRaisesRegex(DspError, "read_only"):
                             method(*args)
+                    with self.assertRaisesRegex(DspError, "read_only"):
+                        session.store_preset(None, "Preset", overwrite=False)
+                    for command, args in (
+                        (0x12, ()), (0x20, (0,)), (0x21, (1,)), (0x26, (0,) * 14),
+                        (0x30, (0,) * 11), (0x31, (0,) * 4), (0x32, (0,) * 4),
+                        (0x33, (0,) * 9), (0x34, (0,) * 3), (0x35, (0,) * 2),
+                        (0x36, (0,) * 2), (0x38, (0,) * 3), (0x39, (0,) * 2),
+                        (0x3A, (0,) * 2), (0x3D, (0,) * 9), (0x3E, (0,) * 9),
+                        (0x3F, (0,) * 9), (0x41, (0,) * 4), (0x4B, (0,) * 9), (0x4C, (0,) * 2),
+                    ):
+                        with self.subTest(command=command), self.assertRaisesRegex(DspError, "read_only"):
+                            session._query(command, args, compact_edit=True)
                     self.assertEqual(dsp.requests, requests)
 
     def test_startup_can_be_cancelled_before_a_request(self):

@@ -19,7 +19,8 @@ from .links import HidLink, TcpLink, UsbDevice, list_usb_devices
 from .preset_ui import PresetEditor, StoreEdit
 from .presets import PresetSlot
 from .protocol import (
-    CHANNELS, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_STEPS_PER_MS, FIR_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
+    CHANNELS, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_STEPS_PER_MS,
+    FIR_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE,
     ActivePreset, CrossoverEdit, CrossoverPair, DspError, FirMode, Meter, Settings,
     crossover_frequency_word, decode_label, delay_word, encode_channel_name, gain_word,
     is_meter_only_firmware, meter_channel_indices, supports_compact_crossover, supports_compact_scalars, uses_classic_meters,
@@ -533,8 +534,10 @@ class ChannelEditor:
 
     def update_controls(self):
         editable = self.index >= 0 and self.controller.can_edit()
-        compact = supports_compact_crossover(self.controller.firmware.get())
-        read_only = self.controller.mode.get() == "USB"
+        firmware = self.controller.firmware.get()
+        compact = supports_compact_crossover(firmware)
+        crossover_only = firmware == CLASSIC_READ_ONLY_FIRMWARE
+        read_only = crossover_only or self.controller.mode.get() == "USB"
         crossover_editable = self.index >= 0 and self.controller.can_edit_crossover()
         can_choose = (editable or crossover_editable
                       or (read_only and self.index >= 0 and self.controller.channel_editor_available()))
@@ -553,10 +556,13 @@ class ChannelEditor:
             frequency.configure(state="normal" if can_write else "readonly" if read_only else "disabled")
             button.configure(state="normal" if can_write else "disabled")
         for widget in self.delay_widgets:
-            visible = (not compact or self.controller.compact_scalar_controls()) and (not read_only or widget != self.delay_button)
+            visible = (not crossover_only and (not compact or self.controller.compact_scalar_controls())
+                       and (not read_only or widget != self.delay_button))
             self.controller._show_cell(widget, visible)
         for widget in self.polarity_widgets:
-            self.controller._show_cell(widget, not compact and (not read_only or widget != self.polarity_button))
+            self.controller._show_cell(
+                widget, not crossover_only and not compact and (not read_only or widget != self.polarity_button),
+            )
         for button in self.filter_buttons:
             self.controller._show_cell(button, not read_only)
         if read_only:
@@ -1223,9 +1229,13 @@ class ControllerWindow:
                 and not is_meter_only_firmware(self.firmware.get()))
 
     def channel_editor_available(self):
+        firmware = self.firmware.get()
         return self.channel_controls() or (
-            not self.stopped.is_set() and supports_compact_crossover(self.firmware.get())
-            and (any(self.crossovers) or self.compact_scalar_controls())
+            not self.stopped.is_set() and bool(self.settings) and (
+                firmware == CLASSIC_READ_ONLY_FIRMWARE or (
+                    supports_compact_crossover(firmware) and (any(self.crossovers) or self.compact_scalar_controls())
+                )
+            )
         )
 
     def can_edit_crossover(self):
@@ -1262,16 +1272,22 @@ class ControllerWindow:
         return self.mode.get() == "LAN" and self.can_request_matrix()
 
     def dynamics_controls(self):
+        firmware = self.firmware.get()
         return self.channel_controls() or (
-            self.mode.get() == "LAN" and self.firmware.get() in COMPACT_METER_LAYOUTS
-            and bool(self.settings) and not self.stopped.is_set()
+            bool(self.settings) and not self.stopped.is_set() and (
+                firmware == CLASSIC_READ_ONLY_FIRMWARE
+                or (self.mode.get() == "LAN" and firmware in COMPACT_METER_LAYOUTS)
+            )
         )
+
+    def dynamics_read_only(self):
+        return self.mode.get() != "LAN" or self.firmware.get() == CLASSIC_READ_ONLY_FIRMWARE
 
     def can_request_dynamics(self):
         return self.dynamics_controls() and not self.change_pending and not self.meters_delayed
 
     def can_edit_dynamics(self):
-        return self.mode.get() == "LAN" and self.can_request_dynamics()
+        return not self.dynamics_read_only() and self.can_request_dynamics()
 
     def test_tone_controls(self):
         return (

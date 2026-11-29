@@ -20,7 +20,7 @@ DELAY_STEPS_PER_MS = 96
 DELAY_RAW_MAX = 680 * DELAY_STEPS_PER_MS
 FIR_FIRMWARE = "FIR408 V0113P"
 CLASSIC_FIRMWARE = "DSP408 V0104"
-CLASSIC_METER_ONLY_FIRMWARE = "DSP408 V0104P"
+CLASSIC_READ_ONLY_FIRMWARE = "DSP408 V0104P"
 MINI_FIRMWARE = ("4x4MINI V010", "4x4MINIPRO V010")
 MINI_CHANNEL_COUNT = 8
 MINI_RATIO_ADDRESSES = (170, 244, 318, 392)
@@ -217,12 +217,12 @@ def identify(data: bytes) -> str:
 
 
 def is_meter_only_firmware(firmware: str) -> bool:
-    return (firmware == CLASSIC_METER_ONLY_FIRMWARE
+    return (firmware == CLASSIC_READ_ONLY_FIRMWARE
             or firmware in COMPACT_METER_LAYOUTS or firmware in MINI_FIRMWARE)
 
 
 def uses_classic_meters(firmware: str) -> bool:
-    return firmware in (CLASSIC_FIRMWARE, CLASSIC_METER_ONLY_FIRMWARE) or firmware in COMPACT_METER_LAYOUTS
+    return firmware in (CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE) or firmware in COMPACT_METER_LAYOUTS
 
 
 def meter_channel_indices(firmware: str) -> tuple[int, ...]:
@@ -236,11 +236,7 @@ def meter_channel_indices(firmware: str) -> tuple[int, ...]:
 def required_blocks(firmware: str) -> tuple[int, ...]:
     # Gain, polarity, and delay are consecutive 16-bit words.
     fields = [(address, DELAY_OFFSET + 2) for address in PROFILES[firmware].gain_addresses]
-    for index in range(len(CHANNELS)):
-        crossover = crossover_location(firmware, index)
-        if crossover is not None:
-            fields.append(crossover)
-    blocks = {MUTE_BLOCK}
+    blocks = {MUTE_BLOCK, *crossover_blocks(firmware)}
     if firmware == CLASSIC_FIRMWARE:
         blocks.update(classic_meter_blocks())
     for address, size in fields:
@@ -340,11 +336,14 @@ def decode_compact_scalars(firmware: str, blocks: dict[int, bytes]) -> tuple[Set
     return tuple(settings)
 
 
-def compact_crossover_blocks(firmware: str) -> tuple[int, ...]:
-    if not supports_compact_crossover(firmware):
-        return ()
-    return tuple(location[0] // BLOCK_SIZE for index in meter_channel_indices(firmware)
-                 if (location := crossover_location(firmware, index)) is not None)
+def crossover_blocks(firmware: str) -> tuple[int, ...]:
+    blocks = set()
+    for index in meter_channel_indices(firmware):
+        location = crossover_location(firmware, index)
+        if location is not None:
+            address, size = location
+            blocks.update((address // BLOCK_SIZE, (address + size - 1) // BLOCK_SIZE))
+    return tuple(sorted(blocks))
 
 
 def compact_crossover_link_addresses(firmware: str, channel: int) -> tuple[int, ...]:
@@ -373,8 +372,8 @@ def compact_crossover_unlinked(links: tuple[int | None, ...], channel: int) -> b
 
 
 def crossover_location(firmware: str, index: int) -> tuple[int, int] | None:
-    if firmware in COMPACT_METER_LAYOUTS:
-        if not supports_compact_crossover(firmware) or index not in meter_channel_indices(firmware):
+    if supports_compact_crossover(firmware):
+        if index not in meter_channel_indices(firmware):
             return None
         address = 142 + 140 * index if index < FIRST_OUTPUT else 310 + 100 * (index - FIRST_OUTPUT)
         return address, 6
@@ -382,6 +381,8 @@ def crossover_location(firmware: str, index: int) -> tuple[int, int] | None:
         if index < FIRST_OUTPUT:
             return None
         return 588 + 108 * (index - FIRST_OUTPUT), 8
+    if firmware not in (CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE):
+        return None
     if index < FIRST_OUTPUT:
         return 142 + 140 * index, 6
     return 594 + 104 * (index - FIRST_OUTPUT), 6
