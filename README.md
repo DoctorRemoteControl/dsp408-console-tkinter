@@ -29,7 +29,8 @@ LAN or USB. The dialog reads the settings when opened and offers a refresh.
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
 | DSP408 V0104 | Live meters, settings reads and supported edits, including checked test tone edits | Live meters and settings reads, including read-only test tone |
-| FIR408 V0113P | Live meters, settings reads and supported edits | Live meters and settings reads |
+| FIR408 V0113P | Live meters, channel link groups, settings reads and supported edits | Live meters, channel link groups and settings reads |
+| FIR408 V0115P | Live meters and read-only channel link groups | Live meters and read-only channel link groups |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and checked gain, mute, delay, crossover, PEQ, routing matrix, input gate, output compressor, limiter and test tone edits | Live meters and crossover reads |
 | DSP408 V0104P | Live meters and read-only crossover, input gate, output compressor, limiter and test tone | Live meters and read-only crossover, input gate, output compressor, limiter and test tone |
 | `4x4MINI V010` and `4x4MINIPRO V010` | — | Live meters |
