@@ -1,5 +1,5 @@
 {
-  "revision": "f7d2763c2bef7d1d568255021a1eb186bb0fbc45",
+  "revision": "a49127a3c2c5e1576b47f40e68ea79fabefaea8b",
   "sha256": {
     "app.js": "34d49c430c8517e85322e5808a344a61ab8a3d7fec7f98232afa36c105c4bf0c",
     "console-host.js": "6fd371aa1c131e3cf0ca34fb063655c788bd6595987c4b332eec076058f5cc1b",
@@ -18,7 +18,7 @@
     "mini-settings.js": "8f1cded1f6b6099a6fcdf74046f212c1a68ebaea82475a34f483b20a9a145804",
     "settings-channel.js": "59b781a1d0638fa80c3dcc491f149abe091538ad3c73c356b31842f77a9743a8",
     "settings-crossover-plot.js": "08d56ea33fd936a17ddcf2ad0f371927d947380f1b91440e6bc77e6ef99fb3f8",
-    "settings-crossover.js": "42a0124ab274f4ec9df55cdc8ce39c55f203aa8c797a0ecac798711e61e2ec0f",
+    "settings-crossover.js": "c93fa299b5306c1c29ac614ae2b1dbd8593d8f85b899fcb6fe418798bda8110a",
     "settings-diagnostics.js": "d5530323816ff9e9e4680039d0a249794b18175a7053e0c128f2c7c7ed0fe583",
     "settings-dynamics.js": "03d416f0853431637e4dbb4191802b93f8e6d2d900857fcb1e05120f659ea836",
     "settings-eq-curve.js": "4be65a3cc5e1fefa054a285047a8eafdaf9899126416315059c7e8397abaafbf",
@@ -32,7 +32,7 @@
     "settings-presets.js": "0c50f23ed7794790e7f470a75f2db24ff07a863253f447f3bc15ab77ba3fd087",
     "settings-routing.js": "7db8ffd448d917ff6acf346e4150d16de41eaacc42fb93c5b17671ec8fe8b8a3",
     "settings.js": "678a812a0a1c15ebfddd7cde134bdf916b033d1fbc73834fb328e46628f26d9a",
-    "style.css": "c68523aa9bda68d2005d75f8f39caef4cd24cdb7355eecbd0146e69d12638fe1",
+    "style.css": "89817d6d44fd4343c90e02cc6bf51c1b0de8368fedb9298fc591f8e61e6e70af",
     "test-tone.js": "af2e37f0ad2bd28b5f5f47ba17dbf7798139b374e99cbf51960f9ab75688e082",
     "workspace-fullscreen.js": "6d36400ae6c9e2d22432e24816b07ac770a40ffb56cfe476184da234ab06bff1"
   }

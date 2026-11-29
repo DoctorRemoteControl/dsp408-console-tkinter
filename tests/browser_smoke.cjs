@@ -78,6 +78,11 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   const output = page.locator("#crossover-editor-Out6");
   const mode = output.getByLabel("FIR/IIR-Modus", {exact: true});
   assert.equal(await mode.inputValue(), "iir");
+  const generator = output.getByRole("button", {name: "FIR-Generator", exact: true});
+  await generator.click();
+  await output.getByRole("button", {name: "FIR-Generator lesen"}).waitFor();
+  assert.equal(await mode.inputValue(), "iir");
+  await generator.click();
   for (const [pass, hz, filter, index] of [["hp", "1000", "bw12", 0], ["lp", "5000", "lr24", 1]]) {
     const form = output.locator('form[data-op="crossover"]').nth(index);
     await form.getByRole("spinbutton").fill(hz);

@@ -311,9 +311,10 @@ while the app waits.
 On FIR408 V0113P, open **Crossovers** and select **Out1** through **Out8**.
 Choose **IIR** or **FIR** in **FIR/IIR mode** and select **Apply**.
 In IIR mode you can set the cutoff and slope for the high-pass and
-low-pass filters separately. FIR mode shows that output's stored generator
-settings. Each change takes effect after the DSP confirms the write and
-the app verifies the settings by reading them back.
+low-pass filters separately. Select **FIR generator** to inspect its stored
+settings while IIR stays active. In FIR mode the generator is already visible.
+Each change takes effect after the DSP confirms the write and the app verifies
+the settings by reading them back.
 
 Direct USB mode changes require an independent output. The app checks the
 previous mode and verifies both link banks after the write. Before enabling
