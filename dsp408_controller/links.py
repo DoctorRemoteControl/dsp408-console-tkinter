@@ -15,8 +15,10 @@ from time import monotonic
 from typing import Protocol
 
 from .equalizer import FILTER_TYPES, MAX_Q_SELECTOR, peq_band_count
+from .compressors import COMPRESSOR_TYPES
+from .limiters import RATIO_LABELS
 from .protocol import (
-    CHANNELS, CROSSOVER_MODES, CROSSOVER_Q_MAX, DELAY_RAW_MAX, FIR_FIRMWARE, FIRST_OUTPUT,
+    CHANNELS, CLASSIC_FIRMWARE, CROSSOVER_MODES, CROSSOVER_Q_MAX, DELAY_RAW_MAX, FIR_FIRMWARE, FIRST_OUTPUT,
     MINI_CHANNEL_COUNT, MINI_FIRMWARE, START,
     DspError, FrameDecoder, decode_frame, encode_frame,
 )
@@ -25,7 +27,10 @@ USB_NODE = re.compile(r"hidraw[0-9]+")
 USB_ID = "HID_ID=0003:00000168:00000821"
 USB_DESCRIPTOR = bytes.fromhex("05010900a101150025ff19012908954075088102190129089102c0")
 REPORT_SIZE = 64
-FIR_USB_EDIT_SIZES = {0x31: 9, 0x32: 9, 0x33: 13, 0x34: 7, 0x35: 6, 0x36: 6, 0x38: 7}
+USB_EDIT_SIZES = {
+    FIR_FIRMWARE: {0x30: 19, 0x31: 9, 0x32: 9, 0x33: 13, 0x34: 7, 0x35: 6, 0x36: 6, 0x38: 7, 0x3E: 13, 0x3F: 15},
+    CLASSIC_FIRMWARE: {0x30: 15, 0x33: 13, 0x3E: 13, 0x3F: 13},
+}
 
 
 class Link(Protocol):
@@ -218,13 +223,28 @@ class HidLink:
             raise DspError("unsupported_usb_request")
         self._send_report(data, deadline)
 
-    def send_fir_channel_edit(self, data: bytes, deadline: float, *, firmware: str) -> None:
-        if firmware != FIR_FIRMWARE or len(data) < 6 or data[:2] != b"\x00\x01" or data[2] != len(data) - 3:
+    def send_channel_edit(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        if len(data) < 6 or data[:2] != b"\x00\x01" or data[2] != len(data) - 3:
             raise DspError("unsupported_usb_request")
         command, channel = data[3:5]
-        if len(data) != FIR_USB_EDIT_SIZES.get(command) or channel >= len(CHANNELS):
+        if len(data) != USB_EDIT_SIZES.get(firmware, {}).get(command) or channel >= len(CHANNELS):
             raise DspError("unsupported_usb_request")
-        if command in (0x31, 0x32):
+        if command == 0x3E:
+            attack, release, hold, threshold = struct.unpack_from("<4H", data, 5)
+            valid = channel < FIRST_OUTPUT and attack < 999 and 9 <= release < 3000 and 9 <= hold < 999 and threshold <= 180
+        elif command in (0x30, 0x3F):
+            fir_compressor = firmware == FIR_FIRMWARE and command == 0x30
+            has_ratio = command == 0x30 or firmware == FIR_FIRMWARE
+            offset = 7 if has_ratio else 5
+            attack, release, knee, threshold = struct.unpack_from("<4H", data, offset)
+            valid = ((channel < FIRST_OUTPUT) == fir_compressor and attack < 999 and 9 <= release < 3000
+                     and knee <= 12 and threshold <= 220)
+            if has_ratio:
+                valid = valid and int.from_bytes(data[5:7], "little") < len(RATIO_LABELS)
+            if fir_compressor:
+                frequency, _context, kind = struct.unpack_from("<HBB", data, 15)
+                valid = valid and frequency <= 300 and kind < len(COMPRESSOR_TYPES)
+        elif command in (0x31, 0x32):
             frequency, mode, q = struct.unpack_from("<HBB", data, 5)
             valid = channel >= FIRST_OUTPUT and frequency <= 300 and mode < len(CROSSOVER_MODES) and q <= CROSSOVER_Q_MAX
         elif command == 0x33:
@@ -239,6 +259,11 @@ class HidLink:
         if not valid:
             raise DspError("unsupported_usb_request")
         self._send_report(data, deadline)
+
+    def send_fir_channel_edit(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        if firmware != FIR_FIRMWARE:
+            raise DspError("unsupported_usb_request")
+        self.send_channel_edit(data, deadline, firmware=firmware)
 
     def send_mini_preset_read(self, data: bytes, deadline: float, *, firmware: str) -> None:
         directory = data in (bytes.fromhex("00010114"), bytes.fromhex("00010122"))

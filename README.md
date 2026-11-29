@@ -58,8 +58,8 @@ offline, disconnect and select **Simulator** under **Device connection**.
 
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
-| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and read-only settings, including crossovers, channel links and test tone |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, settings and link readback, and verified edits for gain, mute, polarity, delay, output crossovers and PEQ on independent channels |
+| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and settings reads. Edit PEQ, input gates, output compressors and output limiters on independent channels |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters and settings reads. Edit gain, mute, polarity, delay, output crossovers, PEQ, input gates, input compressors and output limiters on independent channels |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone |
@@ -235,8 +235,8 @@ Any rows already written remain on the DSP.
 ### Equalizer, routing and dynamics
 
 Open **Parametric EQ** to load the selected channel's eight input or nine
-output bands. FIR408 V0113P supports checked USB edits on independent channels. Other USB
-profiles show the supported EQ reads. Over LAN, select a band
+output bands. DSP408 V0104 and FIR408 V0113P support checked USB edits on
+independent channels. Select a band
 to set its frequency, Q, gain, filter type and bypass. The app rereads the
 band before saving so an external change can be reviewed. It then checks the
 complete band record and its bypass bit after the DSP acknowledges the write.
@@ -253,22 +253,22 @@ the changed value and the other row values after the ACK.
 
 Open **Input gates** to view threshold, attack, release and hold for
 InA through InD on DSP408 V0104 and FIR408 V0113P. The app reads the
-records on demand. Over LAN, it checks the complete record before
+records on demand. Over LAN and direct USB, it checks the complete record before
 writing and verifies it after the ACK. Threshold uses 0.5 dB steps.
 Stored release and hold times below 10 ms are displayed as reported.
-Set both times to at least 10 ms to apply an edit. USB is read-only.
+Set both times to at least 10 ms to apply an edit.
 
 Open **Output compressors** on DSP408 V0104 for Out1 through Out8 or
 **Input compressors** on FIR408 V0113P for InA through InD. Both support
 threshold, ratio, attack, release and knee. FIR408 adds frequency and
 type. The app preserves the device's internal FIR context and compares the
-full record before writing and after the ACK. USB is read-only.
+full record before writing and after the ACK on LAN and direct USB.
 
 Open **Limiters** to view threshold, attack, release and knee for all
-outputs. FIR408 V0113P also reports a ratio selector. LAN edits are
+outputs. FIR408 V0113P also reports a ratio selector. LAN and direct USB edits are
 applied one output at a time. The app compares the complete record
-before writing and verifies it again after the ACK. USB and records
-with unsupported stored ratio or knee values are read-only.
+before writing and verifies it again after the ACK. Records with unsupported
+stored ratio or knee values are read-only.
 
 ### LAN presets
 
@@ -333,11 +333,16 @@ channel on DSP204, DSP206 and DSP408 V0104/V0104P, and on FIR408 V0113P
 outputs. USB reads the configuration blocks needed for the displayed
 settings and uses the device's physical channel IDs.
 
-On FIR408 V0113P, set gain and mute in the meter view, polarity, delay
-and output crossovers in **Channel settings**, and filter parameters in
-**Parametric EQ**. USB edits require an independent channel with valid
-link settings. The app waits for the DSP acknowledgement and reads the
-affected settings back. Use LAN for presets, routing and dynamics edits.
+For DSP408 V0104 and FIR408 V0113P, open **Channel**, choose the physical
+channel and select **Parametric EQ**, **Gate**, **Compressor** or **Limiter**
+from the channel toolbar. Gates apply to inputs and limiters to outputs.
+Choose an input for the FIR408 compressor and an output for the DSP408
+compressor. Change the values and select **Apply**. The host checks the
+displayed record and channel links, sends the write, waits for the DSP
+acknowledgement and reads back the complete record and link bank.
+
+FIR408 V0113P also supports gain, mute, polarity, delay and output
+crossover edits over USB. Use LAN for routing and hardware preset edits.
 
 ## Updating the shared screens
 
@@ -365,8 +370,9 @@ python3 -m unittest discover -v
 ```
 
 The browser smoke test launches the installed console from outside the checkout.
-It exercises a FIR408 loopback, link edits on a DSP204, Mini preset recall
-and store, and the connection lifecycle across browser tabs. With the virtual
+It verifies compressor and limiter edits against an emulated FIR408 USB target,
+a FIR408 LAN loopback, link edits on a DSP204, Mini preset recall and store,
+and the connection lifecycle across browser tabs. With the virtual
 environment from the Linux setup above, Node.js and Chromium installed, run
 the following commands. Set `CHROMIUM_PATH` to your Chromium executable.
 
@@ -388,7 +394,9 @@ loopbacks against the original V0104 and V0104P ARM firmware.
 Mini and Mini Pro settings were compared with 32 archived configuration dumps
 from the emulated original firmware. Directory and live names were checked
 against four preset fixtures covering all 31 active slot numbers on both models.
-Physical LAN reads were tested on a DSP408 V0104.
+The DSP408 V0104 PEQ, gate, compressor and limiter commands were checked
+offline against the original ARM firmware, including all 29 configuration
+blocks after each edit. Physical LAN reads were tested on a DSP408 V0104.
 On FIR408 V0113P, a reversible Linux USB bench test on Out8 verified gain,
 mute, polarity, delay, both crossover modes and a PEQ filter type change.
 All 32 configuration blocks matched the starting snapshot after restoration.

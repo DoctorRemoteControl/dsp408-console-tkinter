@@ -66,8 +66,10 @@ def features(firmware, session):
             reads["crossovers-json"] = filters
         if full or compact:
             reads.update({"peq-json": channels, "matrix-json": outputs})
+            if lan or session.usb_processing_edits:
+                writes["peq"] = channels
             if lan or session.fir_usb_channel_edits:
-                writes.update({op: channels for op in ("peq", "gain", "mute", "delay")})
+                writes.update({op: channels for op in ("gain", "mute", "delay")})
                 writes["crossover"] = filters
                 if full:
                     writes["phase"] = channels
@@ -81,7 +83,7 @@ def features(firmware, session):
             side = "input" if fir else "output"
             bank = inputs if fir else outputs
             reads.update({"gates-json": inputs, "limiters-json": outputs, side + "-compressors-json": bank})
-            if lan and (full or compact):
+            if (lan and (full or compact)) or session.usb_processing_edits:
                 writes.update({"gate": inputs, "limiter": outputs, side + "-compressor": bank})
         if fir:
             reads.update({"fir-mode-json": outputs, "fir-json": outputs})
@@ -103,8 +105,8 @@ def write_targets(session, writes):
     guarded = {"crossover"}
     if session and session.compact_scalars:
         guarded.update(("gain", "mute", "delay", "peq", "gate", "output-compressor", "limiter"))
-    elif session and session.fir_usb_channel_edits:
-        guarded.update(("gain", "mute", "delay", "phase", "peq"))
+    elif session and session.usb_processing_edits:
+        guarded.update(("gain", "mute", "delay", "phase", "peq", "gate", "input-compressor", "output-compressor", "limiter"))
 
     independent = set()
     if guarded.intersection(writes):

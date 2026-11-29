@@ -9,6 +9,62 @@ const { createInterface } = require("node:readline");
 const test = require("node:test");
 const { chromium } = require("playwright-core");
 
+test("installed USB channel controls write and read back the FIR408 processing records", async t => {
+  const interpreter = process.env.DSP_MODULE_PYTHON || (process.env.DSP_LAUNCHER
+    ? path.join(path.dirname(process.env.DSP_LAUNCHER), "python") : "python3");
+  const fixture = `
+import sys
+from unittest.mock import patch
+from dsp408_controller.browser_service import ConsoleServer
+from dsp408_controller.links import HidLink, UsbDevice
+from dsp408_controller.protocol import FIR_FIRMWARE
+sys.path.append(sys.argv[1])
+from tests.test_link_group_edits import emulated_hid
+from tests.test_usb_processing import independent_dsp
+dsp = independent_dsp(FIR_FIRMWARE)
+with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__"), \\
+     patch("dsp408_controller.browser_host.list_usb_devices", return_value=[UsbDevice("/dev/hidraw-test", "Emulated FIR", True)]), \\
+     ConsoleServer() as server:
+    print(server.origin, flush=True)
+    server.serve_forever()
+`;
+  const proc = spawn(interpreter, ["-I", "-c", fixture, path.resolve(__dirname, "..")],
+    {cwd: os.tmpdir(), stdio: ["ignore", "pipe", "inherit"]});
+  t.after(() => proc.kill());
+  const [url] = await Promise.race([
+    once(createInterface({input: proc.stdout}), "line"),
+    once(proc, "exit").then(([code]) => { throw new Error("USB fixture exited: " + code); }),
+  ]);
+  const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(url + "/?host=desktop&lang=de");
+  await page.locator(".host-fields select").first().selectOption("usb");
+  await page.locator(".host-fields select").nth(1).selectOption("/dev/hidraw-test");
+  await page.locator("#host-connect").click();
+  await page.locator('#connection[data-state="online"]').waitFor();
+  await page.locator("#nav-channel").click();
+  for (const [channel, shortcut, selector, value] of [
+    ["InD", "Kompressor", "#channel-input-compressor", "-18"],
+    ["Out6", "Limiter", "#channel-limiter", "-15"],
+  ]) {
+    await page.locator("#channel-select").selectOption(channel);
+    await page.locator(".channel-tools").getByRole("button", {name: shortcut, exact: true}).click();
+    const panel = page.locator(selector);
+    await panel.getByLabel("Schwelle (dB)", {exact: true}).fill(value);
+    await panel.getByRole("button", {name: "Übernehmen"}).click();
+    await panel.getByText("Änderung bestätigt", {exact: true}).waitFor();
+    const observed = await page.evaluate(async ([channel, selector]) => {
+      const host = await (await import("/console-adapter.js")).createHost();
+      const input = selector === "#channel-input-compressor";
+      const data = await host.request(input ? "input-compressors-json" : "limiters-json");
+      return data[input ? "inputs" : "outputs"].find(row => row.channel === channel).threshold_db;
+    }, [channel, selector]);
+    assert.equal(observed, Number(value));
+  }
+});
+
 const fixture = `
 from pathlib import Path
 from threading import Event
