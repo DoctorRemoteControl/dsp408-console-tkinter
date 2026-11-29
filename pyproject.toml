@@ -5,17 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dsp408-controller-python"
 version = "0.18.0"
-description = "DSP408 Console desktop app for the t.racks DSP408 and FIR408 (Python/Tkinter)"
+description = "DSP408 Console desktop app for the t.racks DSP408 and FIR408 (Python and standard browser)"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
 authors = [{name = "DoctorRemoteControl"}]
 
 [project.gui-scripts]
-dsp408-controller = "dsp408_controller.ui:main"
+dsp408-controller = "dsp408_controller.browser_service:main"
 
 [tool.setuptools.packages.find]
 include = ["dsp408_controller*"]
 
 [tool.setuptools.package-data]
-dsp408_controller = ["icons/*.png", "icons/buttons.svg", "mini-preset-images.json"]
+dsp408_controller = ["icons/*.png", "icons/buttons.svg", "mini-preset-images.json", "web/*"]

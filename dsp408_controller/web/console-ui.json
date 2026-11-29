@@ -1,0 +1,33 @@
+{
+  "revision": "02d3ecb28aebc1870f95899a05907ed7e1176caf",
+  "sha256": {
+    "app.js": "43e144f410885cf840135660a4239bde314025870a0033da1ed20a1f4be06780",
+    "console-host.js": "0150be3af186be2f410f3e29ddd818d363ea7e26b7243e7be13840c23e52afee",
+    "control-icons.css": "c1437bae4283211f4b61fa15bd594e20efd53de44f5b6dc338a1c115d8cec274",
+    "i18n.js": "e79fe3c7376d5c2f33f8f630b383355abea0c1b951c4900868b33211cb255d73",
+    "index.html": "6fa36209b21251156f41f5f714c1520ac3e78aeea7c9f2e301f1afd5bac6914a",
+    "level-leds.js": "768eedb364720991f758c866c557cba9e98a0eb1d0b4b2e980664996dd17de0b",
+    "live.html": "d482190f85f7db93173d93b21831ade9049648587f3b098bd35c004569e3f472",
+    "live.js": "26e3cbbc4cc524a7e589a57f63c34b1099f968de97573d3ff0ecaa6bed8bb292",
+    "messages-console.js": "d10a42e0b4020a8f3f9bde09022f76025ecd89e7e13989b814448d235c300721",
+    "messages-settings.js": "551fa85cc500850f0f7006ecbd0689d56497d9dd05113a41d76dc8e4ccf277cf",
+    "messages-wlan.js": "dba6c44764d872fde9e6d6adf1752219dc68c78ff1db345b0391a6c25a405ec4",
+    "meter-indicators.js": "222c29e14c46713e4aa03f677cfa6a5d58efae96287c0ab8489bc7b84e66d48f",
+    "mini-presets.js": "b993fa388959f6b6ba3ab713a8581bcbbe2d68dccbd3e0d9b41d050125cd15cc",
+    "mini-settings.js": "8f1cded1f6b6099a6fcdf74046f212c1a68ebaea82475a34f483b20a9a145804",
+    "settings-channel.js": "deef38fa1809f60a55d3fe6d341955f9001d4271cecfecccc501623c4bea589a",
+    "settings-crossover.js": "4c1118f4a91ae68131bb40e17a71c54b1b1067cfeea5da1fe695c33352c07b30",
+    "settings-diagnostics.js": "a4cbf942a1627c962e9ecf08fd4f5858930d1b402af13f626abdc0c51305cee2",
+    "settings-eq-curve.js": "fc5cdce05abc3575a67b8e9833a7480aa66a344c6418a9c124e4299a9ed9087b",
+    "settings-eq-editor.js": "58cb14c531497a902be5d3d671a3c75b182bdfe10a8b66d9108d8adeeb04a531",
+    "settings-fields.js": "5a0fb15a5d69530efa0625a69d075e3867a0cf2d1f23baca029a7302163cef52",
+    "settings-forms.js": "96039c0224d965afc365a58a4e4ed2022d8905da689e3030eea382313699e503",
+    "settings-links.js": "a2f109b31aa39070f9a12044fcc1a8f176c1a475249422aa3cfa04724aa63838",
+    "settings-presets.js": "dde9b1e18faa5e8bae0eeb9b6e15ce8a5fbd558ea9773dd00974a846378c95c2",
+    "settings-routing.js": "5bc34a8118f88989ccdb98a90eb0ccfcad299e0eb091c224e7681897b1e25f08",
+    "settings.js": "17c48aee24aa624b666fe4ad406885bf069e2359bf3fdfddcd3f80c37077af58",
+    "style.css": "1f58b9d2cf53d14cbadd47978edd4d322eeb42466672798c2009f06c5e52987f",
+    "test-tone.js": "af2e37f0ad2bd28b5f5f47ba17dbf7798139b374e99cbf51960f9ab75688e082",
+    "workspace-fullscreen.js": "6d36400ae6c9e2d22432e24816b07ac770a40ffb56cfe476184da234ab06bff1"
+  }
+}

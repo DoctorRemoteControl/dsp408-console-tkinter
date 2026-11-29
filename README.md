@@ -1,14 +1,14 @@
-# DSP408 Console · Tkinter
+# DSP408 Console · Python
 
-The Python/Tkinter edition of DSP408 Console runs on Linux and provides live
-meters, settings reads and firmware-specific edits for t.racks DSP processors.
-It connects directly over LAN or Linux USB HID. The interface is available in
-English and German. [Electron edition for Windows x64](https://github.com/DoctorRemoteControl/dsp408-console-electron)
+The Python edition opens the shared DSP console in your standard browser. Python
+connects directly to the processor over Ethernet or Linux USB HID and serves
+the English and German screens on a private loopback port. The installed wheel
+includes the console and works offline. [Electron edition for Windows x64](https://github.com/DoctorRemoteControl/dsp408-console-electron)
 
 ## Start on Linux
 
-Use Python 3.11 or later with Tkinter. On Debian or Ubuntu, install
-`python3-tk`. Clone the repository or use **Code → Download ZIP** and run
+Use Python 3.11 or later and a modern browser. Clone the repository or use
+**Code → Download ZIP** and run
 from the extracted source directory. [GitHub source](https://github.com/DoctorRemoteControl/dsp408-console-tkinter)
 
 ```sh
@@ -25,6 +25,11 @@ python3 -m venv .venv
 .venv/bin/python -m pip install .
 .venv/bin/dsp408-controller
 ```
+
+The launcher prints the local URL. Open it manually if the browser does not
+appear. Tabs at that URL share one device connection. **Disconnect** releases
+it immediately. Closing the final tab releases it after a three-second reload
+grace period. **Quit application** also stops the local service.
 
 ## Connect to a DSP
 
@@ -136,8 +141,8 @@ on all other tabs.
 ## Mini preset simulation
 
 Mini preset recall and store are available only in the offline simulator.
-While disconnected, open **Mini preset simulation** and choose a firmware
-identity. The active slot and live name appear above the directory. F00
+While disconnected, choose **Simulator** under **Device connection**, select a firmware
+identity and connect. The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
 Select an occupied slot to load it, or select any user slot to save. For an occupied destination,
 confirm the displayed slot and previous name. The original editors use the Windows
@@ -153,6 +158,13 @@ bytes and resets the test source, sine selector and output EQ bypass.
 [Preset images](dsp408_controller/mini-preset-images.json) · [Desktop UI verification](tests/gui_smoke.py)
 
 ## Device controls
+
+**Overview** shows levels, gain and mute. Select a channel to open **Channel**
+for its name, polarity, delay, PEQ and firmware-specific processing. **Routing**
+and **Crossovers** show the channel matrix and output filters. **Diagnostics**
+contains the supported preset, channel-link, test-tone and export operations.
+The available controls follow the firmware and transport.
+
 
 ### DSP408 V0104 and FIR408 V0113P settings
 
@@ -333,11 +345,14 @@ affected settings back. Use LAN for presets, routing and dynamics edits.
 
 ## Verify
 
-Run these checks from the project directory. The GUI tests use Xvfb and
-`xauth` to supply a display on Linux.
+Run these checks from the project directory. The optional browser smoke test
+uses `playwright-core`, a local Chromium installation and the installed launcher.
+It opens two real tabs and verifies release of an emulated LAN device. The
+legacy Tkinter GUI tests use Xvfb and `xauth` to supply a display on Linux.
 
 ```sh
 python3 -m unittest discover -v
+DSP_LAUNCHER="$PWD/.venv/bin/dsp408-controller" CHROMIUM_PATH=/usr/bin/chromium node --test tests/browser_smoke.cjs
 xvfb-run -a python3 -m tests.gui_smoke
 xvfb-run -a python3 -m tests.gui_smoke_links
 ```
