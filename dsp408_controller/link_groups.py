@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 
 from .protocol import (
     BLOCK_SIZE, CHANNELS, CLASSIC_FIRMWARE, CLASSIC_PROFILE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS,
-    FIR_LINK_READ_ONLY_FIRMWARE, FIR_PROFILE, FIRST_OUTPUT, MINI_CHANNEL_COUNT, MINI_FIRMWARE, MINI_LAST_BLOCK,
+    FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE, FIR_PROFILE, FIRST_OUTPUT, MINI_CHANNEL_COUNT, MINI_FIRMWARE, MINI_LAST_BLOCK,
     DspError, LinkGroup,
     channel_link_addresses, compact_mute_address, decode_link_bank, meter_channel_indices, read_word,
 )
@@ -64,11 +64,15 @@ class LinkEditLayout:
     def projected_fir_taps(self, masks: tuple[int, ...], data: bytes) -> int | None:
         if not self.fir:
             return None
-        total = sum(mask.bit_count() * consumed_fir_taps(selector, data)
-                    for selector, mask in enumerate(masks) if mask)
+        total = active_fir_taps(masks, data)
         if total > FIR_TAP_LIMIT:
             raise DspError("link_edit_budget", str(total))
         return total
+
+
+FIR_LINK_LAYOUT = LinkEditLayout(tuple(range(len(CHANNELS))),
+                                 channel_link_addresses(FIR_FIRMWARE, 0) + channel_link_addresses(FIR_FIRMWARE, FIRST_OUTPUT),
+                                 FIR_PROFILE.block_count, FIRST_OUTPUT, 128, 88, 1432, fir=True)
 
 
 def link_edit_layout(firmware: str) -> LinkEditLayout:
@@ -78,20 +82,24 @@ def link_edit_layout(firmware: str) -> LinkEditLayout:
                               FIRST_OUTPUT, 14, 62, 408, mini=True)
     if firmware not in LAN_LINK_EDIT_FIRMWARES:
         raise DspError("read_only")
+    if firmware == FIR_LINK_READ_ONLY_FIRMWARE:
+        return FIR_LINK_LAYOUT
     outputs = channel_link_addresses(firmware, FIRST_OUTPUT)
     compact = COMPACT_METER_LAYOUTS.get(firmware)
     if compact is not None:
         return LinkEditLayout(meter_channel_indices(firmware), (154, 294) + outputs, compact.block_count,
                               2, 130, 84, compact_mute_address(firmware))
     inputs = channel_link_addresses(firmware, 0)
-    if firmware == FIR_LINK_READ_ONLY_FIRMWARE:
-        return LinkEditLayout(tuple(range(len(CHANNELS))), inputs + outputs, FIR_PROFILE.block_count,
-                              4, 128, 88, 1432, fir=True)
     return LinkEditLayout(tuple(range(len(CHANNELS))), inputs + outputs, CLASSIC_PROFILE.block_count,
                           4, 130, 84, 1408)
 
 
-def consumed_fir_taps(selector: int, data: bytes) -> int:
+def active_fir_taps(masks: tuple[int, ...], data: bytes | bytearray) -> int:
+    return sum(mask.bit_count() * consumed_fir_taps(selector, data)
+               for selector, mask in enumerate(masks) if mask)
+
+
+def consumed_fir_taps(selector: int, data: bytes | bytearray) -> int:
     if selector < FIRST_OUTPUT:
         taps, bypass = unpack_from("<HH", data, 142 + 138 * selector)
         return 0 if bypass else taps

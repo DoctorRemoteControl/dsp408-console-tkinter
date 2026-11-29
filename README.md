@@ -59,7 +59,7 @@ offline, disconnect and select **Simulator** under **Device connection**.
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
 | DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and settings reads. Edit PEQ, input gates, output compressors and output limiters on independent channels |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters and settings reads. Edit gain, mute, polarity, delay, output crossovers, PEQ, input gates, input compressors and output limiters on independent channels |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters and settings reads. Edit gain, mute, polarity, delay, output crossovers and FIR/IIR mode, PEQ, input gates, input compressors and output limiters on independent channels |
 | FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links |
 | DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links |
 | DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone |
@@ -306,11 +306,17 @@ while the app waits.
 
 ### FIR408 V0113P signal path and coefficients
 
-On FIR408 V0113P, **Signal path** shows whether each output uses IIR or
-FIR. The selector is available over LAN on Out1 through Out8. The app
-checks that the current mode matches the displayed value, sends a single
-change, and confirms it by reading the mode back. USB shows the mode
-read-only.
+On FIR408 V0113P, open **Crossovers** and select **Out1** through **Out8**.
+Choose **IIR** or **FIR** in **FIR/IIR mode** and select **Apply**.
+In IIR mode you can set the cutoff and slope for the high-pass and
+low-pass filters separately. FIR mode shows that output's stored generator
+settings. Each change takes effect after the DSP confirms the write and
+the app verifies the settings by reading them back.
+
+Direct USB mode changes require an independent output. The app checks the
+previous mode and verifies both link banks after the write. Before enabling
+FIR, it reads the configuration and checks the 4096-tap total across all
+inputs and outputs. Each linked channel uses its group leader's tap count.
 
 On FIR408 V0113P, **FIR generator** shows filter type, window, high-pass
 and low-pass frequencies, and tap count for all eight outputs. LAN
@@ -341,8 +347,9 @@ compressor. Change the values and select **Apply**. The host checks the
 displayed record and channel links, sends the write, waits for the DSP
 acknowledgement and reads back the complete record and link bank.
 
-FIR408 V0113P also supports gain, mute, polarity, delay and output
-crossover edits over USB. Use LAN for routing and hardware preset edits.
+FIR408 V0113P also supports gain, mute, polarity and delay over USB.
+Use **Crossovers** to switch an independent output between FIR and IIR
+or edit its IIR filters. Use LAN for routing and hardware preset edits.
 
 ## Updating the shared screens
 
@@ -370,7 +377,7 @@ python3 -m unittest discover -v
 ```
 
 The browser smoke test launches the installed console from outside the checkout.
-It verifies compressor and limiter edits against an emulated FIR408 USB target,
+It verifies gain, compressor, limiter, high-pass, low-pass and FIR/IIR mode edits against an emulated FIR408 USB target,
 a FIR408 LAN loopback, link edits on a DSP204, Mini preset recall and store,
 and the connection lifecycle across browser tabs. With the virtual
 environment from the Linux setup above, Node.js and Chromium installed, run

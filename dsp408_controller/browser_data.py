@@ -87,9 +87,10 @@ def features(firmware, session):
                 writes.update({"gate": inputs, "limiter": outputs, side + "-compressor": bank})
         if fir:
             reads.update({"fir-mode-json": outputs, "fir-json": outputs})
+            if lan or session.fir_usb_channel_edits:
+                writes["fir-mode"] = outputs
             if lan:
                 reads["fir-backup"] = ["InA", "InB", "Out8"]
-                writes["fir-mode"] = outputs
                 writes["fir-generator"] = [CHANNELS[i] for i in GENERATOR_OUTPUTS]
         if supports_test_tone_read(firmware, usb=not lan):
             reads["test-tone"] = channels
@@ -106,7 +107,8 @@ def write_targets(session, writes):
     if session and session.compact_scalars:
         guarded.update(("gain", "mute", "delay", "peq", "gate", "output-compressor", "limiter"))
     elif session and session.usb_processing_edits:
-        guarded.update(("gain", "mute", "delay", "phase", "peq", "gate", "input-compressor", "output-compressor", "limiter"))
+        guarded.update(("gain", "mute", "delay", "phase", "peq", "gate", "input-compressor", "output-compressor",
+                        "limiter", "fir-mode"))
 
     independent = set()
     if guarded.intersection(writes):
@@ -174,6 +176,8 @@ def crossover_row(channel, pair):
                 "frequency_raw": item.frequency_raw,
                 "mode_raw": mode,
             }
+            if not mini and not item.writable:
+                row[kind]["writable"] = False
     return row
 
 

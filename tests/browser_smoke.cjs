@@ -9,7 +9,7 @@ const { createInterface } = require("node:readline");
 const test = require("node:test");
 const { chromium } = require("playwright-core");
 
-test("installed USB console writes and reads back FIR408 gain and dynamics", async t => {
+test("installed USB console writes and reads back FIR408 gain, dynamics and crossover settings", async t => {
   const interpreter = process.env.DSP_MODULE_PYTHON || (process.env.DSP_LAUNCHER
     ? path.join(path.dirname(process.env.DSP_LAUNCHER), "python") : "python3");
   const fixture = `
@@ -70,6 +70,37 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
       return data[input ? "inputs" : "outputs"].find(row => row.channel === channel).threshold_db;
     }, [channel, selector]);
     assert.equal(observed, Number(value));
+  }
+  await page.locator("#nav-crossover").click();
+  await page.locator('.crossover-row[aria-controls="crossover-editor-Out6"]').click();
+  const output = page.locator("#crossover-editor-Out6");
+  const mode = output.getByLabel("FIR/IIR-Modus", {exact: true});
+  assert.equal(await mode.inputValue(), "iir");
+  for (const [pass, hz, filter, index] of [["hp", "1000", "bw12", 0], ["lp", "5000", "lr24", 1]]) {
+    const form = output.locator('form[data-op="crossover"]').nth(index);
+    await form.getByRole("spinbutton").fill(hz);
+    await form.getByRole("combobox").selectOption(filter);
+    await form.locator('button[type="submit"]').click();
+    await form.locator('[data-state="success"]').waitFor();
+    const readback = await page.evaluate(async pass => {
+      const host = await (await import("/console-adapter.js")).createHost();
+      const rows = await host.request("crossovers-json");
+      return rows.outputs.find(row => row.channel === "Out6")[pass];
+    }, pass);
+    assert.equal(readback.mode, filter);
+    assert.equal(readback.frequency_raw, index === 0 ? 170 : 240);
+  }
+  for (const selected of ["fir", "iir"]) {
+    await mode.selectOption(selected);
+    const form = output.locator('form[data-op="fir-mode"]');
+    await form.getByRole("button", {name: "Übernehmen"}).click();
+    await form.locator('[data-state="success"]').waitFor();
+    await output.locator('form[data-op="crossover"]').first().waitFor({state: selected === "fir" ? "hidden" : "visible"});
+    const observed = await page.evaluate(async () => {
+      const host = await (await import("/console-adapter.js")).createHost();
+      return (await host.request("fir-mode-json", {query: {channel: "Out6"}})).mode;
+    });
+    assert.equal(observed, selected);
   }
 });
 

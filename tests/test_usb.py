@@ -154,8 +154,7 @@ class UsbTests(unittest.TestCase):
             self.assertEqual(status, "verified")
             self.assertEqual(readback.gain_db, -2)
             self.assertTrue(readback.bypassed)
-            with self.assertRaisesRegex(DspError, "read_only"):
-                session.set_fir_mode(11, "fir", "iir")
+            self.assertEqual(session.set_fir_mode(11, "fir", "iir"), "verified")
 
     def test_fir_usb_rejects_linked_channels_before_sending_a_write(self):
         dsp = SimulatedDsp("FIR408 V0113P")

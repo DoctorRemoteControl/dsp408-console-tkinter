@@ -25,6 +25,136 @@ def independent_dsp(firmware):
 
 
 class UsbProcessingTests(unittest.TestCase):
+    def test_fir_mode_over_hid_reads_live_mode_and_changes_only_the_selected_output(self):
+        dsp = independent_dsp(FIR_FIRMWARE)
+        host = BrowserHost()
+        with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__"):
+            host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+            targets = host.read("capabilities", {})["write_channels"]
+            self.assertEqual(targets["--set-fir-mode"], [f"Out{i}" for i in range(1, 9)])
+            self.assertNotIn("--set-fir-generator", targets)
+            for selector in range(4, 12):
+                channel = f"Out{selector - 3}"
+                offset = 586 + 108 * (selector - 4)
+                dsp.config_overrides[offset] = b"\x01"
+                for confirmed, value in (("fir", "iir"), ("iir", "fir")):
+                    state = host.read("fir-mode-json", {"channel": channel})
+                    self.assertEqual(state["mode"], confirmed)
+                    dsp.requests.clear()
+                    host.write("fir-mode", dict(channel=channel, value=value, settings_version=state["settings_version"]))
+                    command = (0x4C, (selector, int(value == "fir")))
+                    self.assertEqual([req for req in dsp.requests if req[0] != 0x27], [command])
+                    before, after = dsp.requests[:dsp.requests.index(command)], dsp.requests[dsp.requests.index(command) + 1:]
+                    blocks = {offset // 50, *(address // 50 for bank in (0, 4)
+                                               for address in channel_link_addresses(FIR_FIRMWARE, bank))}
+                    if value == "fir":
+                        blocks = set(range(32))
+                    self.assertEqual({args[0] for _, args in before}, blocks)
+                    self.assertEqual({args[0] for _, args in after}, blocks)
+                    self.assertEqual(dsp.config_overrides[offset], bytes([int(value == "fir")]))
+            host.disconnect()
+
+    def test_mode_change_rechecks_baseline_and_link_bank_and_never_replays(self):
+        dsp = independent_dsp(FIR_FIRMWARE)
+        host = BrowserHost()
+        with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__"):
+            host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+            channel = {"channel": "Out8"}
+            version = host.read("fir-mode-json", channel)["settings_version"]
+            dsp.config_overrides[1342] = b"\x01"
+            with self.assertRaises(HostError) as stale:
+                host.write("fir-mode", dict(**channel, value="fir", settings_version=version))
+            self.assertEqual(stale.exception.status, 409)
+            state = host.read("fir-mode-json", channel)
+            self.assertEqual(state["mode"], "fir")
+            body = dict(**channel, value="iir", settings_version=state["settings_version"])
+            bank = channel_link_addresses(FIR_FIRMWARE, 11)
+            set_classic_link_bank(dsp, bank, (1, 2, 4, 8, 16, 32, 192, 0))
+            self.assertNotIn("Out8", host.read("capabilities", {})["write_channels"]["--set-fir-mode"])
+            with self.assertRaisesRegex(DspError, "fir_mode_linked"):
+                host.write("fir-mode", body)
+            self.assertFalse(dsp.received_write)
+            set_classic_link_bank(dsp, bank, (1, 2, 4, 8, 16, 32, 64, 128))
+            respond = dsp.respond
+            def change_input_bank(request):
+                reply = respond(request)
+                if request[3] == 0x4C:
+                    set_classic_link_bank(dsp, channel_link_addresses(FIR_FIRMWARE, 0), (3, 0, 4, 8))
+                return reply
+            with patch.object(dsp, "respond", side_effect=change_input_bank), self.assertRaisesRegex(DspError, "fir_mode_unverified"):
+                host.write("fir-mode", body)
+            self.assertTrue(host.session._needs_reconnect)
+            self.assertEqual([req for req in dsp.requests if req[0] == 0x4C], [(0x4C, (11, 0))])
+            host.disconnect()
+
+    def test_usb_fir_activation_includes_input_taps_and_accepts_exactly_4096(self):
+        dsp = independent_dsp(FIR_FIRMWARE)
+        # InA has 3073 active taps, Out6's external FIR has 1024 saved taps.
+        dsp.config_overrides[142] = pack("<HH", 3073, 0)
+        dsp.config_overrides[1136] = pack("<BBHHH", 4, 0, 0, 0, 1024)
+        host = BrowserHost()
+        with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__"):
+            host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+            def change(mode):
+                state = host.read("fir-mode-json", {"channel": "Out6"})
+                return host.write("fir-mode", dict(channel="Out6", value=mode, settings_version=state["settings_version"]))
+
+            with self.assertRaisesRegex(DspError, "fir_mode_budget.*4097"):
+                change("fir")
+            self.assertFalse(dsp.received_write)
+            dsp.config_overrides[142] = pack("<HH", 3072, 0)
+            self.assertTrue(change("fir")["ok"])
+            dsp.config_overrides[142] = pack("<HH", 3073, 0)
+            self.assertTrue(change("iir")["ok"])
+            host.disconnect()
+
+    def test_usb_mode_requires_acknowledgement_and_matching_readback(self):
+        for fault, error in (("no-ack", "write_unacknowledged"), ("no-readback", "readback_failed"),
+                             ("mismatch", "fir_mode_unverified")):
+            dsp = independent_dsp(FIR_FIRMWARE)
+            dsp.write_result = fault
+            dsp.failed_readback_blocks = (26,)
+            host = BrowserHost()
+            with (self.subTest(fault=fault), emulated_hid(dsp) as usb,
+                  patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__")):
+                host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+                version = host.read("fir-mode-json", {"channel": "Out8"})["settings_version"]
+                with self.assertRaisesRegex(DspError, error):
+                    host.write("fir-mode", dict(channel="Out8", value="fir", settings_version=version))
+                self.assertTrue(host.session._needs_reconnect)
+                self.assertEqual([req for req in dsp.requests if req[0] == 0x4C], [(0x4C, (11, 1))])
+                host.disconnect()
+
+    def test_usb_fir_budget_uses_owner_settings_for_every_group_member(self):
+        dsp = independent_dsp(FIR_FIRMWARE)
+        dsp.config_overrides[142] = pack("<HH", 1537, 0)
+        dsp.config_overrides[1136] = pack("<BBHHH", 4, 0, 0, 0, 1024)
+        inputs = channel_link_addresses(FIR_FIRMWARE, 0)
+        set_classic_link_bank(dsp, inputs, (0, 2, 4, 8))
+        with emulated_hid(dsp) as usb:
+            from dsp408_controller.session import DspSession
+            session = DspSession(usb)
+            with self.assertRaisesRegex(DspError, "fir_mode_links_unknown"):
+                session.set_fir_mode(9, "fir", "iir")
+            set_classic_link_bank(dsp, inputs, (3, 0, 4, 8))
+            with self.assertRaisesRegex(DspError, "fir_mode_budget.*4098"):
+                session.set_fir_mode(9, "fir", "iir")
+            self.assertFalse(dsp.received_write)
+            dsp.config_overrides[142] = pack("<HH", 1536, 0)
+            dsp.config_overrides[280] = pack("<HH", 2048, 0)
+            self.assertEqual(session.set_fir_mode(9, "fir", "iir"), "verified")
+
+    def test_crossover_read_reports_the_pass_with_an_unsupported_q(self):
+        dsp = independent_dsp(FIR_FIRMWARE)
+        dsp.config_overrides[1344] = pack("<HHBBBB", 100, 214, 1, 13, 37, 36)
+        host = BrowserHost()
+        with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__"):
+            host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+            out8 = host.read("crossovers-json", {})["outputs"][7]
+            self.assertIs(out8["hp"]["writable"], False)
+            self.assertTrue(out8["lp"].get("writable", True))
+            host.disconnect()
+
     def test_host_advertises_and_writes_profile_specific_records_over_hid(self):
         for firmware in (FIR_FIRMWARE, CLASSIC_FIRMWARE):
             fir = firmware == FIR_FIRMWARE
@@ -105,6 +235,12 @@ class UsbProcessingTests(unittest.TestCase):
         link = HidLink(17)
         with patch.object(link, "_send_report") as send:
             for firmware, op, selector, raw in (
+                (FIR_FIRMWARE, 0x4C, 3, b"\x01"),
+                (FIR_FIRMWARE, 0x4C, 12, b"\x01"),
+                (FIR_FIRMWARE, 0x4C, 4, b"\x02"),
+                (FIR_FIRMWARE, 0x4C, 4, b"\x01\x00"),
+                (CLASSIC_FIRMWARE, 0x4C, 4, b"\x01"),
+                ("FIR408 V0115P", 0x4C, 4, b"\x01"),
                 ("FIR408 V0115P", 0x30, 0, fir_comp),
                 ("DSP408 V0104P", 0x30, 4, comp),
                 (FIR_FIRMWARE, 0x30, 4, fir_comp),

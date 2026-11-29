@@ -249,7 +249,7 @@ class BrowserHost:
                 channel=channel, name=s.channel_names[index] or "", coefficients=s.read_fir_coefficients(index)
             )
         elif op == "fir-mode-json":
-            mode = s.fir_modes[CHANNELS.index(channel)]
+            mode = s.read_fir_mode(CHANNELS.index(channel))
             result = self._record((op, channel), mode, dict(channel=channel, mode=mode))
         elif op == "fir-json":
             states = dict(zip(outputs, s.read_fir_generators(), strict=True))

@@ -28,7 +28,8 @@ USB_ID = "HID_ID=0003:00000168:00000821"
 USB_DESCRIPTOR = bytes.fromhex("05010900a101150025ff19012908954075088102190129089102c0")
 REPORT_SIZE = 64
 USB_EDIT_SIZES = {
-    FIR_FIRMWARE: {0x30: 19, 0x31: 9, 0x32: 9, 0x33: 13, 0x34: 7, 0x35: 6, 0x36: 6, 0x38: 7, 0x3E: 13, 0x3F: 15},
+    FIR_FIRMWARE: {0x30: 19, 0x31: 9, 0x32: 9, 0x33: 13, 0x34: 7, 0x35: 6, 0x36: 6, 0x38: 7,
+                   0x3E: 13, 0x3F: 15, 0x4C: 6},
     CLASSIC_FIRMWARE: {0x30: 15, 0x33: 13, 0x3E: 13, 0x3F: 13},
 }
 
@@ -229,7 +230,9 @@ class HidLink:
         command, channel = data[3:5]
         if len(data) != USB_EDIT_SIZES.get(firmware, {}).get(command) or channel >= len(CHANNELS):
             raise DspError("unsupported_usb_request")
-        if command == 0x3E:
+        if command == 0x4C:
+            valid = channel >= FIRST_OUTPUT and data[5] in (0, 1)
+        elif command == 0x3E:
             attack, release, hold, threshold = struct.unpack_from("<4H", data, 5)
             valid = channel < FIRST_OUTPUT and attack < 999 and 9 <= release < 3000 and 9 <= hold < 999 and threshold <= 180
         elif command in (0x30, 0x3F):

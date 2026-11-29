@@ -21,7 +21,8 @@ from .fir_generator import (
 )
 from .gates import GateState, GateValues, decode_gate, encode_gate, gate_blocks, gate_indices
 from .link_groups import (
-    Endpoint, LinkEdit, LinkEditLayout, LinkEditPlan, LinkEditRequest, link_edit_layout, supports_link_edit,
+    FIR_LINK_LAYOUT, FIR_TAP_LIMIT, Endpoint, LinkEdit, LinkEditLayout, LinkEditPlan, LinkEditRequest, active_fir_taps,
+    link_edit_layout, supports_link_edit,
 )
 from .links import HidLink, Link, TcpLink, remaining
 from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limiter, limiter_blocks, limiter_indices
@@ -30,7 +31,7 @@ from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_
 from .protocol import (
     ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_LINK_FIRMWARES, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
     CLASSIC_PROFILE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
-    FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS,
+    FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIR_PROFILE, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS,
     MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
     ActivePreset, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
     _read_field, channel_link_addresses, classic_meter_blocks, compact_crossover_link_addresses,
@@ -143,6 +144,15 @@ class DspSession:
     def _decode_fir_modes(self) -> tuple[FirMode | None, ...]:
         return tuple(decode_fir_mode(fir_mode_address(self.firmware, index), self._blocks)
                      for index in range(len(CHANNELS)))
+
+    def read_fir_mode(self, index: int) -> FirMode | None:
+        self._check_channel(index)
+        address = fir_mode_address(self.firmware, index)
+        if address is None:
+            raise DspError("fir_mode_unavailable", CHANNELS[index])
+        self._blocks.update(self._read_blocks((address // BLOCK_SIZE,)))
+        self.fir_modes = self._decode_fir_modes()
+        return self.fir_modes[index]
 
     @property
     def channel_names(self) -> tuple[str | None, ...]:
@@ -546,15 +556,20 @@ class DspSession:
     def set_fir_mode(
         self, index: int, mode: FirMode, expected_mode: FirMode,
     ) -> Literal["verified", "stale", "mismatch"]:
-        self._check_channel(index, editing=True)
+        self._check_channel(index, editing=True, usb_edit=self.fir_usb_channel_edits)
         address = fir_mode_address(self.firmware, index)
         if address is None:
             raise DspError("fir_mode_unavailable", CHANNELS[index])
         if mode not in FIR_MODES or expected_mode not in FIR_MODES:
             raise DspError("invalid_fir_mode")
+        usb = self.fir_usb_channel_edits
+        check_taps = usb and mode == "fir"
         blocks = (address // BLOCK_SIZE,)
+        if usb:
+            blocks = range(FIR_PROFILE.block_count) if check_taps else tuple(dict.fromkeys((*blocks, *FIR_LINK_LAYOUT.mask_blocks)))
         try:
-            before = decode_fir_mode(address, self._read_blocks(blocks))
+            fresh = self._read_blocks(blocks)
+            before = decode_fir_mode(address, fresh)
         except InterruptedError:
             raise
         except (DspError, OSError) as exc:
@@ -564,8 +579,29 @@ class DspSession:
         status: Literal["verified", "stale", "mismatch"] = "stale"
         actual = before
         if before == expected_mode:
+            if usb:
+                masks = FIR_LINK_LAYOUT.masks(fresh)
+                groups = FIR_LINK_LAYOUT.groups(masks)
+                if groups[index] is None or groups[index].members != (index,):
+                    raise DspError("fir_mode_linked", CHANNELS[index])
+            if check_taps:
+                if None in groups:
+                    raise DspError("fir_mode_links_unknown", CHANNELS[index])
+                projected = bytearray().join(fresh.values())
+                projected[address] = 1
+                taps = active_fir_taps(masks, projected)
+                if taps > FIR_TAP_LIMIT:
+                    raise DspError("fir_mode_budget", f"{taps} / {FIR_TAP_LIMIT} taps")
             self._write_and_refresh(index, 0x4C, (FIR_MODES.index(mode),), blocks)
             actual = decode_fir_mode(address, self._blocks)
+            if usb and (actual != mode or FIR_LINK_LAYOUT.masks(self._blocks) != masks):
+                self._needs_reconnect = True
+                raise DspError("fir_mode_unverified", CHANNELS[index])
+            if check_taps:
+                observed = b"".join(self._blocks[block] for block in blocks)
+                if active_fir_taps(masks, observed) > FIR_TAP_LIMIT:
+                    self._needs_reconnect = True
+                    raise DspError("fir_mode_unverified", CHANNELS[index])
             status = "verified" if actual == mode else "mismatch"
         self.fir_modes = (*self.fir_modes[:index], actual, *self.fir_modes[index + 1:])
         return status
@@ -1266,8 +1302,8 @@ class DspSession:
         *, selector: int | None = None,
     ) -> None:
         link_addresses = ()
-        if self.usb_processing_edits and command not in (0x31, 0x32):
-            # The crossover setter already validates its link bank alongside the filter pair.
+        if self.usb_processing_edits and command not in (0x31, 0x32, 0x4C):
+            # The crossover and FIR mode setters verify the relevant banks alongside their setting.
             link_addresses = channel_link_addresses(self.firmware, index)
             link_blocks = tuple(dict.fromkeys(address // BLOCK_SIZE for address in link_addresses))
             try:
