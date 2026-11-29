@@ -202,7 +202,6 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   for (const operation of ["create", "dissolve"]) {
     await last.locator("#nav-channel").click();
     const links = last.locator("#channel-controls .control-card").filter({has:last.getByRole("heading", {name:"Channel links", exact:true})});
-    await links.getByRole("button", {name:"Read channel links"}).click();
     await links.getByLabel("Bank").selectOption("outputs");
     await links.getByLabel("Operation").selectOption(operation);
     await links.locator("input[value=Out2]").check();

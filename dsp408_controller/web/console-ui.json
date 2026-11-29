@@ -1,5 +1,5 @@
 {
-  "revision": "bec15b03ec40a09ebd772002549ee82175ffe3ef",
+  "revision": "f7d2763c2bef7d1d568255021a1eb186bb0fbc45",
   "sha256": {
     "app.js": "34d49c430c8517e85322e5808a344a61ab8a3d7fec7f98232afa36c105c4bf0c",
     "console-host.js": "6fd371aa1c131e3cf0ca34fb063655c788bd6595987c4b332eec076058f5cc1b",
@@ -28,7 +28,7 @@
     "settings-fir.js": "ac82e3c1aeb0b31efd8636239f24b905a1408cd8708ea2c51063e8f1c8b73e23",
     "settings-forms.js": "018c20b7c94a41ee271614d3d09bfe4d1ae6185b995aa115cc84d918e56d74a8",
     "settings-host.js": "9ac884b1b4c5826eb7a5056d40823736aa0254abbe05f7368bab271cedf98f9e",
-    "settings-links.js": "0cb8c2ab88fcbf9e4a2ea77176d5fbc031df96af9e62329a58f3ab0a38ecd8e3",
+    "settings-links.js": "dea42068ae0a42f8330fa48f1a623741047b4c40c5c117a332edb4a514ef31d8",
     "settings-presets.js": "0c50f23ed7794790e7f470a75f2db24ff07a863253f447f3bc15ab77ba3fd087",
     "settings-routing.js": "7db8ffd448d917ff6acf346e4150d16de41eaacc42fb93c5b17671ec8fe8b8a3",
     "settings.js": "678a812a0a1c15ebfddd7cde134bdf916b033d1fbc73834fb328e46628f26d9a",
