@@ -1,7 +1,7 @@
 {
-  "revision": "970f13f1b28203f79cc116f0d9ff640f4d0265a4",
+  "revision": "57b5134ce5b4e5365c14027a6ef2a2a29d9f3d66",
   "sha256": {
-    "app.js": "daa4fc8100772b43772ed8910b0b1756efeff5a36c5259ea676e1f2cc6d4b830",
+    "app.js": "65ffc7eb30eb305394052e492dee9d591f832bcd93e750396d6578eac9c3802a",
     "console-host.js": "6fd371aa1c131e3cf0ca34fb063655c788bd6595987c4b332eec076058f5cc1b",
     "control-icons.css": "c1437bae4283211f4b61fa15bd594e20efd53de44f5b6dc338a1c115d8cec274",
     "i18n.js": "e79fe3c7376d5c2f33f8f630b383355abea0c1b951c4900868b33211cb255d73",
@@ -22,8 +22,8 @@
     "settings-eq-editor.js": "bf248ec3a22b07e825a1848103495b7faba2765f6fd68bbc1ffd50e47b1605be",
     "settings-fields.js": "5a0fb15a5d69530efa0625a69d075e3867a0cf2d1f23baca029a7302163cef52",
     "settings-forms.js": "7e5fc1d412585b86460bb1ad793e5eedf04bede1ea3201be149da0aa6a2a9266",
-    "settings-host.js": "2e6c56f0d0e6df13581b8f2e042455f67848d78d7d509c22bbd1b13c684b1be7",
-    "settings-links.js": "d0dc76e26a1d12771cc6f2291db81014aa42549aa06b4180c7c874ec60ff96d3",
+    "settings-host.js": "c225f8ac2e506fee5b76182574d2bfb54b29056210cdbe6e74d4383fa90c75a5",
+    "settings-links.js": "0cb8c2ab88fcbf9e4a2ea77176d5fbc031df96af9e62329a58f3ab0a38ecd8e3",
     "settings-presets.js": "dde9b1e18faa5e8bae0eeb9b6e15ce8a5fbd558ea9773dd00974a846378c95c2",
     "settings-routing.js": "7db8ffd448d917ff6acf346e4150d16de41eaacc42fb93c5b17671ec8fe8b8a3",
     "settings.js": "13a52e60d85c42d4ef1db43a37153c1828e2adf69bc9788658a25538082085a5",

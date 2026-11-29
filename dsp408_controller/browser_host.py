@@ -5,6 +5,7 @@ with a revision. Edits use those records as the baseline for DspSession's device
 """
 
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from hashlib import sha256
 import secrets
 import sys
@@ -165,6 +166,7 @@ class BrowserHost:
         meters = (
             session.read_meters(on_delayed=lambda: None) if session else [None] * (len(inputs) + len(outputs))
         )
+        recorded_at = datetime.now(UTC).isoformat() if session else None
         rows = []
         for c, m in zip(inputs + outputs, meters, strict=True):
             row = dict(
@@ -178,7 +180,7 @@ class BrowserHost:
                 if self.firmware in MINI_FIRMWARE:
                     row["limiter_active"] = m.panel_limit
             rows.append(row)
-        result = dict(channels=rows)
+        result = dict(channels=rows, recorded_at=recorded_at)
         if self.firmware in MINI_FIRMWARE:
             signal, clip = (session.mini_input_flags if session else None) or (None, None)
             result.update(input_signal=signal, input_clip=clip)
@@ -194,7 +196,7 @@ class BrowserHost:
             raise HostError("This read is unavailable for the selected device or channel.", 405)
         fw, s = self.firmware, self.session
         if op == "capabilities":
-            targets = {f"--set-{name}": value for name, value in writes.items()}
+            targets = data.write_targets(s, writes)
             targets.setdefault("--set-mute", [])
             targets.setdefault("--set-gain", [])
             result = dict(

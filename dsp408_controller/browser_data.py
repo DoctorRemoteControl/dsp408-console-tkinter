@@ -99,6 +99,24 @@ def features(firmware, session):
     return inputs, outputs, reads, writes, actions
 
 
+def write_targets(session, writes):
+    guarded = {"crossover"}
+    if session and session.compact_scalars:
+        guarded.update(("gain", "mute", "delay", "peq", "gate", "output-compressor", "limiter"))
+    elif session and session.fir_usb_channel_edits:
+        guarded.update(("gain", "mute", "delay", "phase", "peq"))
+
+    independent = set()
+    if guarded.intersection(writes):
+        groups = session.read_link_groups()
+        independent = {CHANNELS[i] for i, group in enumerate(groups) if group and group.members == (i,)}
+
+    return {
+        "--set-" + op: [c for c in channels if c in independent] if op in guarded else channels
+        for op, channels in writes.items()
+    }
+
+
 def scalar(channel, value, name):
     polarity = value.polarity_inverted
     return {

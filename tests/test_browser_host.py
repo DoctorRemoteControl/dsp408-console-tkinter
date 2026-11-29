@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dsp408_controller.browser_host import BrowserHost, HostError
@@ -34,7 +35,9 @@ class BrowserHostTests(unittest.TestCase):
     def test_meter_poll_observes_settings_changes_from_a_second_tab(self):
         self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})
         status = self.host.read("status", {})
-        self.assertEqual(self.host.read("meters", {})["settings_version"], status["settings_version"])
+        sim_meters = self.host.read("meters", {})
+        self.assertIsNone(sim_meters["recorded_at"])
+        self.assertEqual(sim_meters["settings_version"], status["settings_version"])
         changed = self.host.write(
             "mute", {"channel": "Out1", "value": "on", "settings_version": status["settings_version"]}
         )
@@ -49,6 +52,10 @@ class BrowserHostTests(unittest.TestCase):
         with LoopbackDsp("FIR408 V0113P") as peer:
             address, port = peer.server_address
             self.host.connect(dict(transport="tcp", address=address, port=port))
+            before = datetime.now(UTC)
+            meter_time = datetime.fromisoformat(self.host.read("meters", {})["recorded_at"])
+            self.assertGreaterEqual(meter_time, before)
+            self.assertLessEqual(meter_time, datetime.now(UTC))
             desc = self.host.describe()
             self.assertEqual(desc["outputs"][-1], "Out8")
             self.assertIn("Out8", desc["readChannels"]["fir-backup"])
@@ -76,6 +83,36 @@ class BrowserHostTests(unittest.TestCase):
             with self.assertRaises(HostError):
                 self.host.write("mute", dict(channel="InC", value="on", settings_version="1"))
             self.host.disconnect()
+
+    def test_compact_capabilities_follow_live_bank_membership_and_dissolution(self):
+        from contextlib import ExitStack
+        from struct import pack
+
+        from tests.test_link_group_edits import editing_peer
+
+        for firmware, last in (("DSP204 V0104", "Out4"), ("DSP206 V0104P", "Out6")):
+            with self.subTest(firmware=firmware), editing_peer(firmware) as peer, ExitStack() as cleanup:
+                self.connect_peer(peer)
+                cleanup.callback(self.host.disconnect)
+                for operation, selection in (("create", "Out2+" + last), ("dissolve", last)):
+                    plan = self.host.write("link-edit-preview", dict(value=operation, channel=selection))
+                    self.host.write("link-edit-apply", dict(value=plan["plan"], arg1="1"))
+                    groups = self.host.read("links-json", {})["outputs"]
+                    targets = self.host.read("capabilities", {})["write_channels"]
+                    independent = [g["channel"] for g in groups if g["state"] == "independent"]
+                    self.assertEqual(last in independent, operation == "dissolve")
+                    for name in ("gain", "mute", "delay", "peq", "crossover"):
+                        self.assertEqual(targets["--set-" + name], ["InA", "InB", *independent])
+                    for name in ("output-compressor", "limiter"):
+                        self.assertEqual(targets["--set-" + name], independent)
+                    for name in ("route", "matrix-gain"):
+                        self.assertEqual(targets["--set-" + name], [g["channel"] for g in groups])
+
+                # An invalid input bank blocks independent-target edits without blocking the other bank.
+                peer.dsp.config_overrides[154] = pack("<H", 0)
+                targets = self.host.read("capabilities", {})["write_channels"]
+                self.assertEqual(targets["--set-gate"], [])
+                self.assertEqual(targets["--set-gain"], [g["channel"] for g in groups])
 
     def connect_peer(self, peer):
         return self.host.connect(

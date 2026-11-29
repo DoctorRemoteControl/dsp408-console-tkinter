@@ -46,9 +46,10 @@ test("wheel starts the standard browser, shares one TCP session and releases the
 
   const [peer, peerPort] = start(process.env.FIXTURE_PYTHON || "python3", ["-u", "-c", fixture, marker],
     path.resolve(__dirname, ".."));
+  const launcherEnv = { BROWSER: opener + " %s", DSP_BROWSER_OPENED: opened, XDG_STATE_HOME: temp };
   const [app, launchUrl] = process.env.DSP_MODULE_PYTHON ?
-    start(process.env.DSP_MODULE_PYTHON, ["-m", "dsp408_controller"], temp, { BROWSER: opener + " %s", DSP_BROWSER_OPENED: opened }) :
-    start(process.env.DSP_LAUNCHER || "dsp408-controller", [], temp, { BROWSER: opener + " %s", DSP_BROWSER_OPENED: opened });
+    start(process.env.DSP_MODULE_PYTHON, ["-m", "dsp408_controller"], temp, launcherEnv) :
+    start(process.env.DSP_LAUNCHER || "dsp408-controller", [], temp, launcherEnv);
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH});
   t.after(() => browser.close());
   const url = await launchUrl;
@@ -89,6 +90,7 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   assert(await fs.stat(marker));
   const last = await ctx.newPage();
   await last.goto(url + "&lang=en");
+  last.on("dialog", dialog => dialog.accept());
   await last.locator("#host-connect").waitFor();
   assert.equal(await last.locator(".channel-led").count(), 0);
   await last.locator(".host-fields input").nth(0).fill("127.0.0.1");
@@ -99,6 +101,20 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   await compactOut.locator(".mute").click();
   await compactOut.locator('[data-state="success"]').waitFor({ timeout: 3000 });
   assert.equal(await compactOut.locator(".mute").getAttribute("aria-pressed"), "true");
+  for (const operation of ["create", "dissolve"]) {
+    await last.locator("#nav-diagnostics").click();
+    const links = last.locator(".control-card").filter({has:last.getByRole("heading", {name:"Channel links", exact:true})});
+    await links.getByRole("button", {name:"Read channel links"}).click();
+    await links.getByLabel("Bank").selectOption("outputs");
+    await links.getByLabel("Operation").selectOption(operation);
+    await links.locator("input[value=Out2]").check();
+    if (operation === "create") await links.locator("input[value=Out4]").check();
+    await links.getByRole("button", {name:"Review link edit"}).click();
+    await links.getByRole("button", {name:"Apply or resume saved link edit"}).click();
+    await links.getByText("Channel links confirmed by DSP readback.").waitFor();
+    await last.locator("#nav-overview").click();
+    await compactOut.locator(".mute").waitFor({state: operation === "create" ? "hidden" : "visible"});
+  }
   await last.locator("#host-connection summary").click();
   await last.locator("#host-disconnect").click();
   await last.locator(".host-fields select").first().selectOption("simulation");
@@ -107,7 +123,6 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   const mute = last.locator('.channel[data-channel=Out1] .mute');
   await mute.click();
   await last.waitForFunction(() => document.querySelector('.channel[data-channel=Out1] .mute')?.getAttribute("aria-pressed") === "true");
-  last.on("dialog", dialog => dialog.accept());
   await last.locator("#nav-diagnostics").click();
   const panel = last.locator("#presets-panel");
   await panel.getByRole("button", {name:"Read preset list"}).click();
