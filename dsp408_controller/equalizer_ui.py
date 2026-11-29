@@ -41,9 +41,8 @@ class EqualizerEditor:
         self.channel = Combobox(panel, state="readonly")
         self.channel.grid(row=0, column=1, sticky="ew", padx=(0, 8))
         self.channel.bind("<<ComboboxSelected>>", lambda _event: self.read())
-        self.refresh = ttk.Button(panel, command=self.read)
+        self.refresh = controller.icon_button(panel, "refresh", self.read)
         self.refresh.grid(row=0, column=2, sticky="e")
-        controller.labels.append((self.refresh, "refresh"))
 
         self.table = ttk.Treeview(panel, columns=("band", *VALUE_COLUMNS), show="headings",
                                   height=9, selectmode="browse")

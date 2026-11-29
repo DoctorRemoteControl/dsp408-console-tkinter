@@ -48,6 +48,53 @@ def check_language_switch_with_empty_choices():
         root.destroy()
 
 
+def check_action_icons():
+    sizes = []
+    for scaling in (1.33, 2.66):
+        root = tk.Tk()
+        original_scaling = root.tk.call("tk", "scaling")
+        root.tk.call("tk", "scaling", scaling)
+        app = ControllerWindow(root)
+        try:
+            app.mode.set("USB")
+            app.change_mode()
+            root.update()
+            refresh = app.refresh_button
+            for button in (refresh, app.equalizer.refresh, app.routing.refresh, app.gates.refresh,
+                           app.compressors.refresh, app.limiters.refresh, app.fir_generator.refresh,
+                           app.presets.refresh, app.test_tone.refresh):
+                assert button.cget("image"), "Refresh action is missing its icon"
+                assert str(button.cget("compound")) == "image"
+                assert button.cget("text") == "Refresh"
+            image = root.tk.splitlist(refresh.cget("image"))[0]
+            sizes.append(int(root.tk.call("image", "width", image)))
+            for button in (app.editor_button, app.eq_button, app.routing_button):
+                assert button.cget("image") and str(button.cget("compound")) == "left"
+            assert app.eq_button.cget("text") == "Parametric EQ"
+            app.language_choice.set("Deutsch")
+            app.change_language()
+            assert app.routing_button.cget("text") == "Routing-Matrix"
+            assert app.equalizer.refresh.cget("text") == "Aktualisieren"
+            crossover, = app.editor.filters.grid_slaves(row=0, column=0)
+            assert crossover.cget("image") and str(crossover.cget("compound")) == "left"
+            assert crossover.cget("text") == "Frequenzweiche"
+            refresh.focus_force()
+            wait(root, lambda: any(child.winfo_viewable() for child in refresh.winfo_children()))
+            tooltip, = refresh.winfo_children()
+            hint, = tooltip.winfo_children()
+            assert hint.cget("text") == "Aktualisieren"
+            app.set_status("disconnected")
+            refresh.event_generate("<Key-space>")
+            wait(root, lambda: app.status_code[0] != "disconnected")
+            app.mode_box.focus_force()
+            wait(root, lambda: not refresh.winfo_children())
+        finally:
+            root.after_cancel(app.poll_after)
+            root.tk.call("tk", "scaling", original_scaling)
+            root.destroy()
+    assert sizes[1] > sizes[0], "Toolbar icons must follow Tk's display scaling"
+
+
 def check_lan_connection():
     with LoopbackDsp("DSP408 V0104") as peer:
         peer.dsp.active_slot = 20
@@ -573,6 +620,21 @@ def check_parametric_eq():
             root.destroy()
 
 
+def check_table_contrast(table):
+    style = ttk.Style(table)
+    name = table.cget("style") or table.winfo_class()
+
+    def luminance(color):
+        channels = [value / 65535 for value in table.winfo_rgb(color)]
+        linear = [s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4 for s in channels]
+        return sum(weight * value for weight, value in zip((0.2126, 0.7152, 0.0722), linear))
+
+    for state in ((), ("selected",)):
+        colors = [style.lookup(name, option, state) for option in ("background", "foreground")]
+        low, high = sorted(luminance(color) for color in colors)
+        assert (high + 0.05) / (low + 0.05) >= 4.5, (state, colors)
+
+
 def check_routing_matrix():
     with LoopbackDsp("DSP408 V0104") as peer:
         peer.dsp.config_overrides = {792: pack("<HHHHH", 1, 280, 275, 260, 218)}
@@ -590,6 +652,7 @@ def check_routing_matrix():
             app.routing_button.invoke()
             matrix = app.routing
             wait(root, lambda: len(matrix.rows) == 8)
+            check_table_contrast(matrix.table)
             assert [args[0] for cmd, args in peer.dsp.requests if cmd == 0x27][29:] == [
                 11, 13, 15, 16, 17, 18, 20, 22, 24, 26,
             ]
@@ -1038,7 +1101,7 @@ def check_lan_test_tone_profile(firmware, block, address):
 
 
 def main():
-    for check in (check_language_switch_with_empty_choices, check_lan_connection,
+    for check in (check_language_switch_with_empty_choices, check_action_icons, check_lan_connection,
                   check_mini_meter_view, check_v0104p_meter_view, check_compact_meter_view,
                   check_fir_channel_editor, check_parametric_eq,
                   check_routing_matrix, check_preset_dialog, check_preset_store, check_gates,

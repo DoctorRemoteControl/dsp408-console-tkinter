@@ -30,9 +30,8 @@ class PresetEditor:
         panel.rowconfigure(1, weight=1)
         self.active_text = tk.StringVar()
         ttk.Label(panel, textvariable=self.active_text, style="Firmware.TLabel").grid(row=0, column=0, sticky="w")
-        self.refresh = ttk.Button(panel, command=self.read)
+        self.refresh = controller.icon_button(panel, "refresh", self.read)
         self.refresh.grid(row=0, column=1, padx=(8, 0), sticky="e")
-        controller.labels.append((self.refresh, "refresh"))
 
         self.table = ttk.Treeview(panel, columns=("slot", "name", "state"), show="headings", height=10,
                                   selectmode="browse")

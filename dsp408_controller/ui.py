@@ -30,7 +30,7 @@ from .routing_ui import MatrixEdit, RoutingEditor
 from .session import DspSession
 from .tone import supports_test_tone_read, supports_test_tone_write
 from .tone_ui import TestToneEdit, TestToneEditor
-from .widgets import Combobox
+from .widgets import ButtonIcons, Combobox, SymbolButton
 
 APP_NAME = "DSP408 Console"
 
@@ -179,6 +179,7 @@ TEXT = {
     "enabled": ("On", "Ein"),
     "disabled": ("Off", "Aus"),
     "delay_ms": ("Delay (ms)", "Delay (ms)"),
+    "crossover": ("Crossover", "Frequenzweiche"),
     "high_pass": ("High-pass (HP)", "Hochpass (HP)"),
     "low_pass": ("Low-pass (LP)", "Tiefpass (LP)"),
     "filter_mode": ("Filter type", "Filtertyp"),
@@ -420,6 +421,9 @@ class ChannelEditor:
 
         self.filters = ttk.Frame(panel)
         self.filters.grid(row=5, column=0, columnspan=3, pady=(12, 6), sticky="ew")
+        crossover = controller.label(self.filters, "crossover")
+        crossover.configure(image=controller.icons.images["crossover"], compound="left")
+        crossover.grid(row=0, column=0, sticky="w", padx=(0, 12))
         controller.label(self.filters, "filter_mode").grid(row=0, column=1, sticky="w", padx=(0, 8))
         controller.label(self.filters, "frequency").grid(row=0, column=2, sticky="w")
         self.modes = []
@@ -836,6 +840,7 @@ class ControllerWindow:
         root.configure(background="#131b20")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.style()
+        self.icons = ButtonIcons(root)
 
         self.language = 0
         self.labels = []
@@ -916,9 +921,8 @@ class ControllerWindow:
         self.usb_box = Combobox(connection, textvariable=self.device, state="readonly")
         self.usb_box.grid(row=1, column=1, sticky="ew", padx=(0, 10))
         self.usb_box.bind("<<ComboboxSelected>>", self.select_device)
-        self.refresh_button = ttk.Button(connection, command=self.refresh_usb)
+        self.refresh_button = self.icon_button(connection, "refresh", self.refresh_usb)
         self.refresh_button.grid(row=1, column=2, sticky="w", padx=(0, 10))
-        self.labels.append((self.refresh_button, "refresh"))
         self.connect_button = ttk.Button(connection, command=self.toggle_connection, style="Accent.TButton")
         self.connect_button.grid(row=1, column=3, sticky="ew")
 
@@ -949,17 +953,14 @@ class ControllerWindow:
         self.mode_note = ttk.Label(footer)
         self.mode_note.grid(row=1, column=7, sticky="e", pady=(4, 0))
         self.editor = ChannelEditor(self)
-        self.editor_button = ttk.Button(footer, command=self.editor.show)
+        self.editor_button = self.icon_button(footer, "channel_settings", self.editor.show)
         self.editor_button.grid(row=0, column=2, padx=(8, 0), sticky="e")
-        self.labels.append((self.editor_button, "channel_settings"))
         self.equalizer = EqualizerEditor(self)
-        self.eq_button = ttk.Button(footer, command=self.equalizer.show)
+        self.eq_button = self.icon_button(footer, "equalizer", self.equalizer.show)
         self.eq_button.grid(row=0, column=3, padx=(8, 0), sticky="e")
-        self.labels.append((self.eq_button, "equalizer"))
         self.routing = RoutingEditor(self)
-        self.routing_button = ttk.Button(footer, command=self.routing.show)
+        self.routing_button = self.icon_button(footer, "routing_matrix", self.routing.show)
         self.routing_button.grid(row=0, column=4, padx=(8, 0), sticky="e")
-        self.labels.append((self.routing_button, "routing_matrix"))
         self.gates = GateEditor(self)
         self.gates_button = ttk.Button(footer, command=self.gates.show)
         self.gates_button.grid(row=0, column=5, padx=(8, 0), sticky="e")
@@ -996,6 +997,7 @@ class ControllerWindow:
         style.configure("Firmware.TLabel", foreground="#75d3bd")
         for widget in ("Panel.TFrame", "Panel.TLabel", "TableHeader.TLabel", "Channel.TLabel"):
             style.configure(widget, background="#1d282f")
+        style.configure("Treeview", background="#1d282f", fieldbackground="#1d282f")
         style.configure("TableHeader.TLabel", foreground="#a9bfca", font=("TkDefaultFont", 10, "bold"))
         self.channel_font = font.nametofont("TkFixedFont", root=self.root).copy()
         self.channel_font.configure(size=10, weight="bold")
@@ -1015,6 +1017,15 @@ class ControllerWindow:
         style.map("Accent.TButton", background=[("active", "#387f72")])
         style.configure("Meter.Horizontal.TProgressbar", troughcolor="#111a1e", background="#58b39b",
                         lightcolor="#58b39b", darkcolor="#58b39b", bordercolor="#111a1e", thickness=9)
+
+    def icon_button(self, parent, key, command):
+        images = self.icons.images[key]
+        if key == "refresh":
+            button = SymbolButton(parent, image=images, command=command)
+        else:
+            button = ttk.Button(parent, image=images, compound="left", command=command)
+        self.labels.append((button, key))
+        return button
 
     def label(self, parent, key, style="TLabel"):
         widget = ttk.Label(parent, style=style)

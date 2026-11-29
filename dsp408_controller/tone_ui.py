@@ -40,9 +40,8 @@ class TestToneEditor:
         self.frequency.grid(row=1, column=1, sticky="ew")
         self.frequency.bind("<<ComboboxSelected>>", self.select_frequency)
 
-        self.refresh = ttk.Button(panel, command=self.read)
+        self.refresh = controller.icon_button(panel, "refresh", self.read)
         self.refresh.grid(row=2, column=0, pady=(10, 0), sticky="w")
-        controller.labels.append((self.refresh, "refresh"))
         self.apply_button = ttk.Button(panel, command=self.apply)
         self.apply_button.grid(row=2, column=1, pady=(10, 0), sticky="e")
         controller.labels.append((self.apply_button, "apply"))

@@ -30,9 +30,8 @@ class LimiterEditor:
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
-        self.refresh = ttk.Button(panel, command=self.read)
+        self.refresh = controller.icon_button(panel, "refresh", self.read)
         self.refresh.grid(row=0, column=0, sticky="e", pady=(0, 8))
-        controller.labels.append((self.refresh, "refresh"))
         self.table = ttk.Treeview(panel, columns=LIMITER_COLUMNS, show="headings", height=8, selectmode="browse")
         self.table.grid(row=1, column=0, sticky="nsew")
         for column, width in zip(LIMITER_COLUMNS, (138, 105, 82, 98, 98, 85)):
