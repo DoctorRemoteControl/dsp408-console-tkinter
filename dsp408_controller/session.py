@@ -114,10 +114,6 @@ class DspSession:
         return not self.link.usb and self.firmware in COMPACT_METER_LAYOUTS
 
     @property
-    def compact_test_tone(self) -> bool:
-        return supports_test_tone_write(self.firmware, usb=self.link.usb)
-
-    @property
     def test_tone(self) -> TestToneState | None:
         return self._test_tone if not self._needs_reconnect else None
 
@@ -178,6 +174,9 @@ class DspSession:
     ) -> bytes:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
+        if command == 0x39:
+            # Test tone writes require validation and readback in set_test_tone.
+            raise DspError("read_only")
         compact_write = compact_edit and not self.link.usb and (
             (supports_compact_crossover(self.firmware) and command in (0x31, 0x32) and len(args) == 4)
             or (self.compact_scalars and command in (0x34, 0x38) and len(args) == 3)
@@ -185,13 +184,21 @@ class DspSession:
             or (supports_compact_peq(self.firmware) and command == 0x33 and len(args) == 9)
             or (supports_compact_matrix(self.firmware) and (command, len(args)) in ((0x3A, 2), (0x41, 4)))
             or (self.compact_dynamics and (command, len(args)) in ((0x3E, 9), (0x30, 11), (0x3F, 9)))
-            or (self.compact_test_tone and command == 0x39 and len(args) == 2)
         )
         if self.meter_only and command not in (0x27, 0x40) and not compact_write:
             raise DspError("read_only")
         expected = command if reply_command is None else reply_command
         attempts = 2 if retry and not self.link.usb and command in LAN_STARTUP_READS else 1
         payload = bytes((0, 1, len(args) + 1, command, *args))
+        return self._exchange(payload, expected, matches=matches, optional=optional, attempts=attempts,
+                              timeout=timeout, on_delayed=on_delayed)
+
+    def _exchange(
+        self, payload: bytes, expected: int, *, matches: Callable[[bytes], bool] | None = None,
+        optional: bool = False, attempts: int = 1,
+        timeout: float | None = None, on_delayed: Callable[[], None] | None = None,
+    ) -> bytes:
+        command = payload[3]
         for attempt in range(attempts):
             self._check_cancelled()
             window = STARTUP_READ_TIMEOUT if optional else REQUEST_TIMEOUT
@@ -475,14 +482,14 @@ class DspSession:
         return tuple(decode_matrix_row(self.firmware, output, blocks) for output in matrix_output_indices(self.firmware))
 
     def _check_test_tone(self, *, write: bool = False) -> None:
-        supported = self.compact_test_tone if write else supports_test_tone_read(self.firmware, usb=self.link.usb)
-        if not supported:
+        supports = supports_test_tone_write if write else supports_test_tone_read
+        if not supports(self.firmware, usb=self.link.usb):
             raise DspError("read_only")
         if self._needs_reconnect:
             raise DspError("reconnect_required")
 
     def _read_test_tone(self) -> TestToneState:
-        if self.firmware == CLASSIC_READ_ONLY_FIRMWARE:
+        if self.firmware in (CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE):
             block, offset = CLASSIC_PROFILE.block_count - 1, CLASSIC_TEST_TONE_OFFSET
         else:
             profile = COMPACT_METER_LAYOUTS[self.firmware]
@@ -522,8 +529,8 @@ class DspSession:
         self._test_tone = None
         self._prepare_write()
         try:
-            self._query(0x39, (source, sine_selector), reply_command=0x01,
-                        matches=lambda data: len(data) == 4, compact_edit=True)
+            payload = bytes((0, 1, 3, 0x39, source, sine_selector))
+            self._exchange(payload, 0x01, matches=lambda data: data == b"\x01\x00\x01\x01")
         except InterruptedError:
             self._needs_reconnect = True
             raise

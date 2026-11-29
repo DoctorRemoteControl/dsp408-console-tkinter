@@ -76,7 +76,7 @@ def check_lan_connection():
             app.connect_button.invoke()
             wait(root, lambda: app.firmware.get() == "DSP408 V0104")
             assert app.editor_button.winfo_manager() == "grid"
-            assert not app.test_tone_button.winfo_manager()
+            assert app.test_tone_button.winfo_manager() == "grid"
             assert app.rows[0].level.get() == "-6,02 dB"
             assert app.rows[1].flags.get() == "CLIP"
             assert app.rows[2].flags.get() == "CLIP?"
@@ -737,6 +737,26 @@ def check_usb_profile(firmware, phase, address, index, q):
             wait(root, app.channel_controls)
             assert app.presets_button.winfo_manager() == ""
             assert app.firmware.get() == firmware
+            if firmware == "DSP408 V0104":
+                usb.dsp.config_overrides[1436] = pack("<HH", 3, 2)
+                assert app.test_tone_button.winfo_manager() == "grid"
+                app.test_tone_button.invoke()
+                tone = app.test_tone
+                wait(root, lambda: tone.confirmed is not None)
+                assert tone.frequency.get() == "31.5 Hz"
+                assert tone.frequency_label.cget("text") == "Stored sine frequency"
+                assert tone.source.instate(("disabled",))
+                assert not tone.apply_button.winfo_manager()
+                tone.apply()
+                assert not app.change_pending
+                usb.dsp.config_overrides[1436] = pack("<HH", 1, 17)
+                tone.refresh.invoke()
+                wait(root, lambda: tone.source.get() == "Pink noise")
+                assert tone.frequency.get() == "1000 Hz"
+                tone.hide()
+                assert not any(command == 0x39 for command, _ in usb.dsp.requests)
+            else:
+                assert not app.test_tone_button.winfo_manager()
             assert app.rows[0].delay.get() == "1.000 ms"
             assert app.rows[0].polarity.get() == "Inverted"
             app.editor_button.invoke()
@@ -940,9 +960,15 @@ def check_compact_dynamics():
             root.destroy()
 
 
-def check_compact_test_tone():
-    with LoopbackDsp("DSP204 V0104P") as peer:
-        faults = tone_fixture(peer, 14, 712, (0x103, 2))
+def check_lan_test_tone():
+    for firmware, block, address in (("DSP204 V0104P", 14, 712), ("DSP408 V0104", 28, 1436)):
+        check_lan_test_tone_profile(firmware, block, address)
+        collect()
+
+
+def check_lan_test_tone_profile(firmware, block, address):
+    with LoopbackDsp(firmware) as peer:
+        faults = tone_fixture(peer, block, address, (0x103, 2))
         root = tk.Tk()
         app = ControllerWindow(root)
         try:
@@ -962,7 +988,7 @@ def check_compact_test_tone():
             assert tone.window.title() == "Testton"
             assert tone.frequency.get() == "31,5 Hz"
 
-            peer.dsp.config_overrides[712] = pack("<HH", 0, 28)
+            peer.dsp.config_overrides[address] = pack("<HH", 0, 28)
             tone.source.current(1)
             tone.source.event_generate("<<ComboboxSelected>>")
             tone.apply_button.invoke()
@@ -971,7 +997,7 @@ def check_compact_test_tone():
             assert tone.frequency.current() == 28
             assert (0x39, (1, 28)) in peer.dsp.requests
 
-            peer.dsp.config_overrides[712] = pack("<HH", 1, 0x100)
+            peer.dsp.config_overrides[address] = pack("<HH", 1, 0x100)
             tone.source.current(2)
             tone.source.event_generate("<<ComboboxSelected>>")
             tone.apply_button.invoke()
@@ -1017,7 +1043,7 @@ def main():
                   check_fir_channel_editor, check_parametric_eq,
                   check_routing_matrix, check_preset_dialog, check_preset_store, check_gates,
                   check_limiters, check_compressors, check_compact_dynamics, check_channel_names, check_fir_mode, check_fir_generator,
-                  check_fir_export, check_compact_test_tone,
+                  check_fir_export, check_lan_test_tone,
                   check_usb_channel_view):
         check()
         # Collect the destroyed Tk root before the next network worker starts.

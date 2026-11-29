@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from .protocol import CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS
+from .protocol import CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS
 
 ANALOG_SOURCE = 0
 SINE_SOURCE = 3
@@ -14,11 +14,12 @@ SINE_FREQUENCIES_HZ = (
 
 
 def supports_test_tone_write(firmware: str, *, usb: bool) -> bool:
-    return not usb and firmware in COMPACT_METER_LAYOUTS
+    return not usb and (firmware == CLASSIC_FIRMWARE or firmware in COMPACT_METER_LAYOUTS)
 
 
 def supports_test_tone_read(firmware: str, *, usb: bool) -> bool:
-    return firmware == CLASSIC_READ_ONLY_FIRMWARE or supports_test_tone_write(firmware, usb=usb)
+    return (firmware in (CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE)
+            or supports_test_tone_write(firmware, usb=usb))
 
 
 @dataclass(frozen=True)
