@@ -343,6 +343,9 @@ class DspSession:
             try:
                 if fir_usb_edit and isinstance(self.link, HidLink):
                     self.link.send_fir_channel_edit(payload, deadline, firmware=self.firmware)
+                elif (isinstance(self.link, HidLink) and self.firmware in MINI_FIRMWARE
+                      and command in (0x14, 0x22, 0x29)):
+                    self.link.send_mini_preset_read(payload, deadline, firmware=self.firmware)
                 elif mini_link_edit:
                     self.link.send_mini_link_edit(payload, deadline, firmware=self.firmware)
                 else:

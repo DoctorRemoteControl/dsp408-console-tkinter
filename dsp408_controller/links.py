@@ -240,6 +240,13 @@ class HidLink:
             raise DspError("unsupported_usb_request")
         self._send_report(data, deadline)
 
+    def send_mini_preset_read(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        directory = data in (bytes.fromhex("00010114"), bytes.fromhex("00010122"))
+        slot_name = len(data) == 5 and data[:4] == bytes.fromhex("00010229") and data[4] < 30
+        if firmware not in MINI_FIRMWARE or not (directory or slot_name):
+            raise DspError("unsupported_usb_request")
+        self._send_report(data, deadline)
+
     def send_mini_link_edit(self, data: bytes, deadline: float, *, firmware: str) -> None:
         read_or_finish = data in (b"\x00\x01\x01\x14", b"\x00\x01\x01\x12")
         row = (len(data) == 6 and data[:4] == b"\x00\x01\x03\x3b"

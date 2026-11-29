@@ -65,6 +65,20 @@ class UsbTests(unittest.TestCase):
             self.assertEqual(link.receive(deadline), payload)
         write.assert_called_once_with(17, b"\x00" + encode_frame(b"\x00\x01\x01\x40").ljust(64, b"\x00"))
 
+    def test_native_mini_directory_reads_are_identity_and_slot_bound(self):
+        link = HidLink(17)
+        with patch.object(link, "_send_report") as send:
+            for raw in ("00010114", "00010122", "000102291d"):
+                packet = bytes.fromhex(raw)
+                link.send_mini_preset_read(packet, 1, firmware="4x4MINIPRO V010")
+                send.assert_called_with(packet, 1)
+            send.reset_mock()
+            for firmware, raw in (("4x4MINI V010", "000102291e"), ("4x4MINI V010", "0001022000"),
+                                  ("FIR408 V0113P", "00010122")):
+                with self.subTest(firmware=firmware, raw=raw), self.assertRaises(DspError):
+                    link.send_mini_preset_read(bytes.fromhex(raw), 1, firmware=firmware)
+            send.assert_not_called()
+
     def test_usb_rejects_parameter_write_and_invalid_paths(self):
         with patch("dsp408_controller.links.os.write") as write:
             with self.assertRaises(DspError):
