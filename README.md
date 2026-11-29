@@ -94,7 +94,9 @@ While disconnected, open **Mini preset simulation** and choose a firmware identi
 The active slot and live name appear above the directory. F00 recalls factory
 settings. U01 and U30 start with distinct stored settings. Select an occupied
 slot to load it, or select any user slot to save. For an occupied destination,
-confirm the displayed slot and previous name. Blank names are allowed.
+confirm the displayed slot and previous name. The original editors use the Windows
+ANSI code page. The simulation uses Windows-1252 and accepts 0–14 printable
+bytes, including accented letters and the euro sign. Short names are padded with spaces.
 Toggle **Mute Out1**, save to U02, load F00, then load U02 to compare the
 readback. Each model keeps its own simulated presets until the app closes.
 

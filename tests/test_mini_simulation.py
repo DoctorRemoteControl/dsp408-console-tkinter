@@ -5,6 +5,23 @@ from dsp408_controller.protocol import MINI_FIRMWARE
 
 
 class MiniSimulationTest(unittest.TestCase):
+    def test_windows_1252_names_round_trip_in_14_bytes(self):
+        for firmware in MINI_FIRMWARE:
+            with self.subTest(firmware=firmware):
+                sim = MiniPresetSimulation(firmware)
+                name = "Bühne € – Über"
+                for invalid in (name + "!", "漢", "A\u0080B", "A\0B"):
+                    with self.assertRaises(ValueError):
+                        sim.store(2, invalid, None)
+                    self.assertFalse(sim.directory().slots[2].occupied)
+                sim.store(2, name, None)
+                stored = sim.directory().slots[2]
+                self.assertEqual(stored.name, name)
+                self.assertEqual(stored.raw_name.hex(), "42fc686e652080209620dc626572")
+                sim.recall(0)
+                sim.recall(2)
+                self.assertEqual(sim.directory().active.name, name)
+
     def test_store_recall_and_independent_readback(self):
         for firmware in MINI_FIRMWARE:
             with self.subTest(firmware=firmware):

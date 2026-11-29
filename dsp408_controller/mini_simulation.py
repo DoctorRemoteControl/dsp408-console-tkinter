@@ -4,9 +4,28 @@ import json
 from importlib.resources import files
 from struct import pack_into, unpack_from
 
-from .mini import MiniPresetSlot, channel_name, decode_mini_settings
+from .mini import MiniPresetSlot, decode_mini_settings
 from .presets import PresetDirectory
 from .protocol import ActivePreset, MINI_FIRMWARE
+
+
+def encode_simulation_name(name):
+    if not isinstance(name, str) or len(name) > 14 or any(ord(c) < 32 or 0x7f <= ord(c) <= 0x9f for c in name):
+        return None
+    try:
+        return name.encode("cp1252").ljust(14, b" ")
+    except UnicodeEncodeError:
+        return None
+
+
+def _name(raw):
+    return raw.decode("cp1252").rstrip(" ")
+
+
+class SimulatedPresetSlot(MiniPresetSlot):
+    @property
+    def name(self):
+        return _name(self.raw_name)
 
 
 class MiniPresetSimulation:
@@ -26,10 +45,10 @@ class MiniPresetSimulation:
     def _slot(self, slot):
         record = self.records.get(slot)
         name = record[2:16] if record is not None else b"Stale Old U02!" if slot == 2 else b""
-        return MiniPresetSlot(slot, record is not None, name)
+        return SimulatedPresetSlot(slot, record is not None, name)
 
     def directory(self):
-        return PresetDirectory(ActivePreset(self.active, channel_name(self.live[2:16]).rstrip(" ")),
+        return PresetDirectory(ActivePreset(self.active, _name(self.live[2:16])),
                                tuple(self._slot(slot) for slot in range(31)))
 
     def set_mute(self, muted):
@@ -47,12 +66,13 @@ class MiniPresetSimulation:
     def store(self, slot, name, overwrite):
         if type(slot) is not int or not 1 <= slot <= 30:
             raise ValueError("Select a user slot")
-        if len(name) > 14 or any(not 32 <= ord(c) <= 126 for c in name):
+        encoded = encode_simulation_name(name)
+        if encoded is None:
             raise ValueError("Invalid preset name")
         target = self._slot(slot)
         if overwrite != (target if target.occupied else None):
             raise ValueError("Confirm the current preset")
-        self.live[2:16] = name.encode("ascii").ljust(14, b" ")
+        self.live[2:16] = encoded
         old = self.records.get(slot, bytes(2))
         self.records[slot] = b"\xff" + old[1:2] + self.live[2:421]
         self.active = slot

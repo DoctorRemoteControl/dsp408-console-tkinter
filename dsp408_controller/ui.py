@@ -207,7 +207,7 @@ TEXT = {
     "mini_simulation_note": ("Changes stay in this simulation until the app closes.",
                             "Änderungen bleiben bis zum Beenden der App in dieser Simulation."),
     "mini_simulation_mute": ("Mute Out1", "Out1 stummschalten"),
-    "mini_simulation_name": ("Name (0–14 printable ASCII characters)", "Name (0–14 druckbare ASCII-Zeichen)"),
+    "mini_simulation_name": ("Name (0–14 Windows-1252 bytes)", "Name (0–14 Bytes in Windows-1252)"),
     "mini_unnamed": ("Unnamed preset", "Unbenanntes Preset"),
     "mini_settings": ("Mini USB settings", "Mini-USB-Einstellungen"),
     "mini_channels": ("Channels", "Kanäle"),

@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .limiters import RATIO_LABELS
-from .mini_simulation import MiniPresetSimulation
+from .mini_simulation import MiniPresetSimulation, encode_simulation_name
 from .protocol import CHANNELS, MINI_FIRMWARE
 from .tone_ui import SOURCE_KEYS
 
@@ -289,7 +289,7 @@ class MiniPresetSimulationView(MiniSettingsView):
         slot = self.target
         can_store = self.can_read() and slot is not None and slot.number > 0
         needs_confirmation = can_store and slot.occupied
-        valid = len(self.name.get()) <= 14 and all(32 <= ord(ch) <= 126 for ch in self.name.get())
+        valid = encode_simulation_name(self.name.get()) is not None
         self.load_button.configure(state="normal" if self.can_read() and slot and slot.occupied else "disabled")
         self.entry.configure(state="normal" if can_store else "disabled")
         self.save_button.configure(state="normal" if can_store and valid and
