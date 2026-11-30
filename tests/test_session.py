@@ -42,6 +42,8 @@ class SimulatedDsp:
         self.dropped_replies = Counter(drop_replies)
         self.firmware = firmware
         self.fir = firmware.startswith("FIR")
+        self.mini = firmware.startswith("4x4MINI")
+        self.native_preset_usb = False
         self.requests = []
         self.config_overrides = {}
         self.fir_window_data = {}
@@ -51,7 +53,7 @@ class SimulatedDsp:
         self.out8_raw = 220
         self.out8_muted = True
         self.active_slot = 0
-        self.preset_flags = bytearray(19 if self.fir else 20)
+        self.preset_flags = bytearray(30 if self.mini else 19 if self.fir else 20)
         self.preset_names = {}
         self.preset_configurations = {}
         self.pending_preset_name = None
@@ -83,13 +85,16 @@ class SimulatedDsp:
             self.active_slot, = args
             name = self.preset_names[self.active_slot - 1] if self.active_slot else b"Default Preset"
             self.config_overrides = {2: name.ljust(14, b" "), **self.preset_configurations.get(self.active_slot, {})}
+            if self.mini:
+                self.config_overrides[420] = bytes(4)
+                self.config_overrides[428] = bytes(2)
             return None if self.write_result == "no-ack" else reply(1)
         if command == 0x26:
             self.pending_preset_name = bytes(args)
             self.config_overrides[2] = self.pending_preset_name
             if self.write_result == "changed-after-name":
                 self.preset_flags[0] = 0xFF
-            if not self.fir:
+            if not (self.fir or self.mini or self.native_preset_usb) or self.write_result == "bare-name-ack":
                 return reply(1)
             ack_name = b"Wrong".ljust(14, b" ") if self.write_result == "bad-name-ack" else self.pending_preset_name
             return reply(1, bytes((self.active_slot,)) + ack_name)
@@ -101,7 +106,9 @@ class SimulatedDsp:
                 self.preset_flags[number - 1] = 0xFF
             name = b"Wrong" if self.write_result == "wrong-stored-name" else self.pending_preset_name
             self.preset_names[number - 1] = name
-            if self.fir and self.write_result != "wrong-store-slot":
+            if self.mini or self.native_preset_usb:
+                self.preset_configurations[number] = dict(self.config_overrides)
+            if (self.fir or self.mini or self.native_preset_usb) and self.write_result != "wrong-store-slot":
                 self.active_slot = number
             return None if self.write_result == "no-flash-ack" else reply(1)
         if command == 0x56:
@@ -452,7 +459,7 @@ class SessionTests(unittest.TestCase):
                     self.assertEqual(requests, [(0x10, ()), (0x13, ())]
                                      + [(0x27, (block,)) for block in (*range(13, 28, 2), 2, 5, 8, 11, *range(14, 27, 2))]
                                      + [(0x40, ())])
-                    for method, args in (
+                    blocked = [
                         (session.set_gain, (0, -12)), (session.set_mute, (0, True)),
                         (session.set_delay, (0, 20)), (session.set_polarity, (0, True)),
                         (session.set_channel_name, (0, "A", b"Original")),
@@ -462,13 +469,15 @@ class SessionTests(unittest.TestCase):
                         (session.set_route, (4, 1, None)), (session.set_matrix_gain, (4, 0, -12, None)),
                         (session.set_fir_mode, (4, "fir", "iir")), (session.set_fir_generator, (4, None, None)),
                         (session.set_test_tone, (1,)),
-                        (session.recall_preset, (None,)), (session.read_presets, ()),
                         (session.read_peq, (0,)), (session.read_matrix, ()),
                         (session.read_fir_generators, ()), (session.read_fir_coefficients, (0,)),
-                    ):
+                    ]
+                    if not usb:
+                        blocked += [(session.recall_preset, (None,)), (session.read_presets, ())]
+                    for method, args in blocked:
                         with self.subTest(method=method.__name__), self.assertRaisesRegex(DspError, "read_only"):
                             method(*args)
-                    with self.assertRaisesRegex(DspError, "read_only"):
+                    with self.assertRaisesRegex(DspError, "invalid_preset_slot" if usb else "read_only"):
                         session.store_preset(None, "Preset", overwrite=False)
                     for command, args in (
                         (0x12, ()), (0x20, (0,)), (0x21, (1,)), (0x26, (0,) * 14),

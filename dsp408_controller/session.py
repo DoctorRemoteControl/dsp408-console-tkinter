@@ -27,7 +27,7 @@ from .link_groups import (
 from .links import HidLink, Link, TcpLink, remaining
 from .limiters import LimiterState, LimiterValues, decode_limiter, encode_limiter, limiter_blocks, limiter_indices
 from .mini import MiniPresetSlot, MiniSettings, channel_name as mini_name, decode_mini_settings
-from .presets import FACTORY_PRESET, PresetDirectory, PresetSlot, encode_preset_name, slot_count
+from .presets import FACTORY_PRESET, USB_PRESET_FIRMWARE, PresetDirectory, PresetSlot, encode_preset_name, slot_count
 from .protocol import (
     ACTIVE_PRESET_NAME_OFFSET, BLOCK_SIZE, CHANNEL_LINK_FIRMWARES, CHANNEL_NAME_SIZE, CHANNELS, CLASSIC_FIRMWARE,
     CLASSIC_PROFILE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, CROSSOVER_MODES, DELAY_OFFSET, FIR_FIRMWARE,
@@ -133,6 +133,10 @@ class DspSession:
     @property
     def usb_processing_edits(self) -> bool:
         return self.firmware in (FIR_FIRMWARE, CLASSIC_FIRMWARE) and isinstance(self.link, HidLink)
+
+    @property
+    def presets_supported(self) -> bool:
+        return self.firmware in USB_PRESET_FIRMWARE if self.link.usb else not self.meter_only
 
     @property
     def compact_dynamics(self) -> bool:
@@ -327,7 +331,7 @@ class DspSession:
         optional: bool = False, retry: bool = True,
         timeout: float | None = None,
         on_delayed: Callable[[], None] | None = None, compact_edit: bool = False,
-        link_edit: bool = False, strict_reply: bool = False, usb_edit: bool = False,
+        link_edit: bool = False, strict_reply: bool = False, usb_edit: bool = False, usb_preset_write: bool = False,
     ) -> bytes:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
@@ -346,10 +350,15 @@ class DspSession:
             or (supports_compact_matrix(self.firmware) and (command, len(args)) in ((0x3A, 2), (0x41, 4)))
             or (self.compact_dynamics and (command, len(args)) in ((0x3E, 9), (0x30, 11), (0x3F, 9)))
         )
-        mini_preset_read = self.firmware in MINI_FIRMWARE and self.link.usb and (
-            (command in (0x14, 0x22) and not args) or (command == 0x29 and len(args) == 1 and 0 <= args[0] < 30)
+        usb_preset_read = self.link.usb and self.presets_supported and (
+            (command in (0x14, 0x22) and not args)
+            or (command == 0x29 and len(args) == 1 and 0 <= args[0] < slot_count(self.firmware))
         )
-        if self.meter_only and command not in (0x27, 0x40) and not (compact_write or mini_preset_read or checked_link_edit):
+        checked_preset_write = (usb_preset_write and self.link.usb and self.presets_supported
+                                and (command, len(args)) in ((0x12, 0), (0x20, 1), (0x21, 1), (0x26, PRESET_NAME_SIZE)))
+        if self.meter_only and command not in (0x27, 0x40) and not (
+            compact_write or usb_preset_read or checked_link_edit or checked_preset_write
+        ):
             raise DspError("read_only")
         expected = command if reply_command is None else reply_command
         attempts = 2 if retry and not self.link.usb and command in LAN_STARTUP_READS else 1
@@ -357,13 +366,14 @@ class DspSession:
         return self._exchange(payload, expected, matches=matches, optional=optional, attempts=attempts,
                               timeout=timeout, on_delayed=on_delayed, strict_reply=strict_reply,
                               mini_link_edit=checked_link_edit and isinstance(self.link, HidLink),
-                              usb_edit=usb_edit)
+                              usb_edit=usb_edit, usb_preset_read=usb_preset_read, usb_preset_write=checked_preset_write)
 
     def _exchange(
         self, payload: bytes, expected: int, *, matches: Callable[[bytes], bool] | None = None,
         optional: bool = False, attempts: int = 1,
         timeout: float | None = None, on_delayed: Callable[[], None] | None = None, strict_reply: bool = False,
-        mini_link_edit: bool = False, usb_edit: bool = False,
+        mini_link_edit: bool = False, usb_edit: bool = False, usb_preset_read: bool = False,
+        usb_preset_write: bool = False,
     ) -> bytes:
         command = payload[3]
         for attempt in range(attempts):
@@ -373,9 +383,10 @@ class DspSession:
             try:
                 if usb_edit and isinstance(self.link, HidLink):
                     self.link.send_channel_edit(payload, deadline, firmware=self.firmware)
-                elif (isinstance(self.link, HidLink) and self.firmware in MINI_FIRMWARE
-                      and command in (0x14, 0x22, 0x29)):
-                    self.link.send_mini_preset_read(payload, deadline, firmware=self.firmware)
+                elif usb_preset_read and isinstance(self.link, HidLink):
+                    self.link.send_preset_read(payload, deadline, firmware=self.firmware)
+                elif usb_preset_write and isinstance(self.link, HidLink):
+                    self.link.send_preset_write(payload, deadline, firmware=self.firmware)
                 elif mini_link_edit:
                     self.link.send_mini_link_edit(payload, deadline, firmware=self._wire_identity.decode("ascii"))
                 else:
@@ -971,13 +982,17 @@ class DspSession:
     def read_mini_presets(self) -> PresetDirectory:
         if self.firmware not in MINI_FIRMWARE or not self.link.usb:
             raise DspError("read_only")
-        return self._read_preset_directory()
+        return self.read_presets()
 
     def read_presets(self) -> PresetDirectory:
-        self._check_channel(0)
-        if self.link.usb:
+        if self._needs_reconnect:
+            raise DspError("reconnect_required")
+        if not self.presets_supported:
             raise DspError("read_only")
-        return self._read_preset_directory()
+        directory = self._read_preset_directory()
+        if self.link.usb:
+            self.active_preset = directory.active
+        return directory
 
     def _read_active_name(self) -> bytes:
         block = self._read_blocks((0,))[0]
@@ -998,11 +1013,25 @@ class DspSession:
             raise
         if final_slot != slot or final_name != name:
             raise DspError("preset_changed")
-        label = mini_name(name).rstrip(" ") if self.firmware in MINI_FIRMWARE else decode_label(name)
-        return PresetDirectory(ActivePreset(slot, label, name), (FACTORY_PRESET, *slots))
+        return PresetDirectory(self._active_preset_from_name(slot, name), (FACTORY_PRESET, *slots))
+
+    def _active_preset_from_name(self, slot: int, raw_name: bytes) -> ActivePreset:
+        name = mini_name(raw_name).rstrip(" ") if self.firmware in MINI_FIRMWARE else decode_label(raw_name)
+        return ActivePreset(slot, name, raw_name)
+
+    def _preset_configuration_blocks(self) -> range:
+        if self.firmware in MINI_FIRMWARE:
+            return range(MINI_LAST_BLOCK + 1)
+        profile = COMPACT_METER_LAYOUTS.get(self.firmware) or PROFILES.get(self.firmware, CLASSIC_PROFILE)
+        return range(profile.block_count)
 
     def _check_preset_operation(self, baseline: PresetSlot, minimum: int) -> None:
-        self._check_channel(0, editing=True)
+        if self._needs_reconnect:
+            raise DspError("reconnect_required")
+        if not self.presets_supported:
+            raise DspError("read_only")
+        if self._needs_meter_after_preset:
+            raise DspError("preset_waiting_for_meter")
         if (not isinstance(baseline, PresetSlot) or type(baseline.number) is not int
                 or not minimum <= baseline.number <= slot_count(self.firmware)):
             raise DspError("invalid_preset_slot")
@@ -1031,6 +1060,11 @@ class DspSession:
             self._needs_reconnect = True
             raise DspError("reconnect_required") from exc
 
+    def _finish_preset_operation(self) -> None:
+        self._prepare_write()
+        self._query(0x12, reply_command=0x01, matches=lambda data: len(data) == 4, retry=False,
+                    usb_preset_write=self.link.usb)
+
     def recall_preset(
         self, baseline: PresetSlot, *, reviewed_active: ActivePreset | None = None,
     ) -> tuple[Literal["verified", "stale"], PresetSlot]:
@@ -1042,22 +1076,26 @@ class DspSession:
             return "stale", current
 
         self._prepare_write()
+        mini = self.firmware in MINI_FIRMWARE
         try:
             self._query(0x20, (current.number,), reply_command=0x01, matches=lambda data: len(data) == 4,
-                        retry=False, timeout=PRESET_ACK_TIMEOUT)
+                        retry=False, timeout=PRESET_ACK_TIMEOUT, usb_preset_write=self.link.usb)
             if self._read_active_slot() != current.number:
                 raise DspError("invalid_preset_slot")
-            blocks = self._read_blocks(range(PROFILES[self.firmware].block_count))
+            blocks = self._read_blocks(self._preset_configuration_blocks())
             start = ACTIVE_PRESET_NAME_OFFSET
             end = start + PRESET_NAME_SIZE
             expected_name = current.raw_name.rstrip(b" \x00")
             if blocks[0][start:end].rstrip(b" \x00") != expected_name:
                 raise DspError("invalid_preset_name")
-            settings = decode_settings(self.firmware, blocks, include_timing=True)
-            if any(None in (row.gain_db, row.muted, row.delay_ms, row.polarity_inverted) for row in settings):
-                raise DspError("invalid_preset_settings")
+            if mini:
+                self._finish_preset_operation()
+            if not self.meter_only:
+                settings = decode_settings(self.firmware, blocks, include_timing=True)
+                if any(None in (row.gain_db, row.muted, row.delay_ms, row.polarity_inverted) for row in settings):
+                    raise DspError("invalid_preset_settings")
             # Recheck both when another controller might have changed the preset during the dump.
-            if self._read_blocks((0,))[0][start:end].rstrip(b" \x00") != expected_name:
+            if self._read_active_name().rstrip(b" \x00") != expected_name:
                 raise DspError("invalid_preset_name")
             if self._read_active_slot() != current.number:
                 raise DspError("invalid_preset_slot")
@@ -1069,10 +1107,12 @@ class DspSession:
             raise DspError("preset_unverified", current.label) from exc
 
         self._blocks = blocks
-        self.settings = settings
-        self.channel_name_records = read_channel_name_records(self.firmware, blocks)
-        self.fir_modes = self._decode_fir_modes()
-        self.active_preset = ActivePreset(current.number, decode_active_preset_name(blocks))
+        if not self.meter_only:
+            self.settings = settings
+            self.channel_name_records = read_channel_name_records(self.firmware, blocks)
+            self.fir_modes = self._decode_fir_modes()
+        self._test_tone = None
+        self.active_preset = self._active_preset_from_name(current.number, blocks[0][start:end])
         self._needs_meter_after_preset = True
         return "verified", current
 
@@ -1088,12 +1128,18 @@ class DspSession:
             return "stale", current
 
         fir = self.firmware == FIR_FIRMWARE
+        usb = self.link.usb
 
         self._prepare_write()
         try:
-            name_ack = self._query(0x26, tuple(raw_name), reply_command=0x01, retry=False)
-            if len(name_ack) != 4:
-                if (not fir or len(name_ack) != 5 + PRESET_NAME_SIZE
+            name_ack = self._query(0x26, tuple(raw_name), reply_command=0x01, retry=False,
+                                   usb_preset_write=usb)
+            if len(name_ack) == 4:
+                # FIR408 V0113P may send a bare name ACK. Verify the change before flash.
+                if usb and (not fir or self._read_active_name() != raw_name):
+                    raise DspError("invalid_stored_preset")
+            else:
+                if (not (fir or usb) or len(name_ack) != 5 + PRESET_NAME_SIZE
                         or name_ack[4] > slot_count(self.firmware) or name_ack[5:] != raw_name):
                     raise DspError("invalid_stored_preset")
                 # Naming applies to the working preset, before the destination is sent.
@@ -1107,18 +1153,21 @@ class DspSession:
                 raise DspError("preset_changed_after_naming")
             self._prepare_write()
             self._query(0x21, (current.number,), reply_command=0x01, matches=lambda data: len(data) == 4,
-                        timeout=PRESET_ACK_TIMEOUT, retry=False)
-            self._prepare_write()
-            self._query(0x12, reply_command=0x01, matches=lambda data: len(data) == 4, retry=False)
+                        timeout=PRESET_ACK_TIMEOUT, retry=False, usb_preset_write=usb)
+            self._finish_preset_operation()
             stored = self._read_store_target(current.number)
             expected = raw_name.rstrip(b" ")
             if not stored.occupied or stored.raw_name.rstrip(b" \x00") != expected:
                 raise DspError("invalid_stored_preset")
-            active = self._read_blocks((0,))
-            active_slot = self._read_active_slot()
+            if usb and self._read_active_slot() != current.number:
+                raise DspError("invalid_stored_preset")
+            active = self._read_blocks(self._preset_configuration_blocks() if usb else (0,))
             start = ACTIVE_PRESET_NAME_OFFSET
-            active_name = active[0][start:start + PRESET_NAME_SIZE].rstrip(b" \x00")
-            if fir and (active_slot != current.number or active_name != expected):
+            active_name = active[0][start:start + PRESET_NAME_SIZE]
+            if usb and self._read_active_name() != active_name:
+                raise DspError("invalid_stored_preset")
+            active_slot = self._read_active_slot()
+            if (fir or usb) and (active_slot != current.number or active_name.rstrip(b" \x00") != expected):
                 raise DspError("invalid_stored_preset")
         except InterruptedError:
             self._needs_reconnect = True
@@ -1127,7 +1176,9 @@ class DspSession:
             self._needs_reconnect = True
             raise DspError("store_unverified", current.label) from exc
 
-        self.active_preset = ActivePreset(active_slot, decode_active_preset_name(active))
+        if usb:
+            self._blocks = active
+        self.active_preset = self._active_preset_from_name(active_slot, active_name)
         self._needs_meter_after_preset = True
         return "verified", stored
 

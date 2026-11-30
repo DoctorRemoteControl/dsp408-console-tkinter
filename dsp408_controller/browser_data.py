@@ -44,13 +44,17 @@ def features(firmware, session):
     reads = {op: channels for op in ("status", "channel-status", "meters", "capabilities")}
     writes = {}
     actions = []
+    if session and session.presets_supported:
+        reads.update({op: channels for op in PRESETS})
+        actions += ["preset-recall", "preset-store"]
     if firmware in MINI_FIRMWARE:
-        reads.update({op: channels for op in (*PRESETS, "mini-links-json", "links-json", "test-tone")})
+        reads.update({op: channels for op in ("mini-links-json", "links-json", "test-tone")})
         reads.update(
             {op: outputs for op in ("crossovers-json", "peq-json", "matrix-json", "output-compressors-json")}
         )
         reads["gates-json"] = inputs
         if not session:
+            reads.update({op: channels for op in PRESETS})
             actions += ["simulation-recall", "simulation-store"]
             writes["mute"] = ["Out1"]
     else:
@@ -76,8 +80,6 @@ def features(firmware, session):
                 writes.update({"route": outputs, "matrix-gain": outputs})
         if full and lan:
             writes["name"] = channels
-            reads.update({op: channels for op in PRESETS})
-            actions += ["preset-recall", "preset-store"]
         if full or compact or firmware == CLASSIC_READ_ONLY_FIRMWARE:
             side = "input" if fir else "output"
             bank = inputs if fir else outputs

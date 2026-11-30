@@ -122,8 +122,9 @@ class StoreTests(unittest.TestCase):
     def test_factory_usb_and_invalid_names_are_rejected_before_sending(self):
         usb = SimulatedUsb("FIR408 V0113P")
         session = DspSession(usb)
-        with self.assertRaisesRegex(DspError, "read_only"):
-            session.store_preset(None, "New", overwrite=False)
+        with self.assertRaisesRegex(DspError, "invalid_preset_slot"):
+            session.store_preset(session.read_presets().slots[0], "New", overwrite=False)
+        self.assertFalse(any(command in (0x26, 0x21) for command, _ in usb.dsp.requests))
         with LoopbackDsp("DSP408 V0104") as peer, TcpLink.open(*peer.server_address) as link:
             session = DspSession(link)
             directory = session.read_presets()

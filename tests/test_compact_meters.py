@@ -69,10 +69,11 @@ class CompactMeterTests(unittest.TestCase):
                             before += [(0x27, (3,))]
                         before += [(0x40, ())]
                         self.assertEqual(dsp.requests, before)
-                        blocked = [(session.recall_preset, (None,)), (session.read_presets, ())]
                         if usb:
-                            blocked += [(session.set_gain, (4, -4)), (session.set_mute, (4, True)),
-                                        (session.set_delay, (0, 12)), (session.read_limiters, ())]
+                            blocked = [(session.set_gain, (4, -4)), (session.set_mute, (4, True)),
+                                       (session.set_delay, (0, 12)), (session.read_limiters, ())]
+                        else:
+                            blocked = [(session.recall_preset, (None,)), (session.read_presets, ())]
                         for method, args in blocked:
                             with self.subTest(method=method.__name__), self.assertRaisesRegex(DspError, "read_only"):
                                 method(*args)

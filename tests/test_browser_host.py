@@ -488,6 +488,35 @@ class BrowserHostTests(unittest.TestCase):
                     self.assertIs(updated["outputs"][7]["lp"]["writable"], False)
                     self.assertIn("Out8", cap["--set-gain"])
                     self.assertNotIn("--set-name", cap)
-                    self.assertNotIn("presets-json", self.host.describe()["reads"])
+                    self.assertIn("presets-json", self.host.describe()["reads"])
+                    self.assertEqual(len(self.host.read("presets-json", {})["slots"]), 19)
                     self.assertTrue(self.edit("channel-status", "gain", "Out8", "-3")["ok"])
                 self.host.disconnect()
+
+    def test_native_mini_usb_reports_writes_and_uses_reviewed_preset_directory(self):
+        from unittest.mock import patch
+        from dsp408_controller.links import HidLink
+        from tests.test_link_group_edits import emulated_hid
+        from tests.test_mini_settings import mini_usb
+
+        dsp = mini_usb(MINI_FIRMWARE[0]).dsp
+        with emulated_hid(dsp) as link, patch.object(HidLink, "open", return_value=link), patch.object(HidLink, "__exit__"):
+            self.host.connect(dict(transport="usb", id="/dev/hidraw9"))
+            self.assertTrue(self.host.read("capabilities", {})["preset_write"])
+            self.assertTrue({"preset-store", "preset-recall"}.issubset(self.host.describe()["writes"]))
+
+            before = self.host.read("presets-json", {})
+            body = dict(value="U01", arg1="Studio", arg2=before["slots"][0]["name"],
+                        settings_version=before["settings_version"])
+            self.assertEqual(self.host.write("preset-store", body)["outcome"], "verified")
+            self.assertEqual(self.host.read("channel-status", {})["preset_name"], "Studio")
+            with self.assertRaises(HostError):
+                self.host.write("preset-store", body)
+            self.host.read("meters", {})
+
+            after = self.host.read("presets-json", {})
+            self.assertEqual((after["active_slot"], after["active_name"]), ("U01", "Studio"))
+            self.assertEqual(self.host.write("preset-recall", dict(value="F00", settings_version=after["settings_version"]))[
+                "outcome"], "verified")
+            self.assertEqual(self.host.read("channel-status", {})["preset_name"], "Default Preset")
+            self.host.disconnect()

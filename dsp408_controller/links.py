@@ -17,9 +17,10 @@ from typing import Protocol
 from .equalizer import FILTER_TYPES, MAX_Q_SELECTOR, peq_band_count
 from .compressors import COMPRESSOR_TYPES
 from .limiters import RATIO_LABELS
+from .presets import USB_PRESET_FIRMWARE, slot_count
 from .protocol import (
     CHANNELS, CLASSIC_FIRMWARE, CROSSOVER_MODES, CROSSOVER_Q_MAX, DELAY_RAW_MAX, FIR_FIRMWARE, FIRST_OUTPUT,
-    MINI_CHANNEL_COUNT, MINI_FIRMWARE, START,
+    MINI_CHANNEL_COUNT, MINI_FIRMWARE, PRESET_NAME_SIZE, START,
     DspError, FrameDecoder, decode_frame, encode_frame,
 )
 
@@ -268,10 +269,21 @@ class HidLink:
             raise DspError("unsupported_usb_request")
         self.send_channel_edit(data, deadline, firmware=firmware)
 
-    def send_mini_preset_read(self, data: bytes, deadline: float, *, firmware: str) -> None:
-        directory = data in (bytes.fromhex("00010114"), bytes.fromhex("00010122"))
-        slot_name = len(data) == 5 and data[:4] == bytes.fromhex("00010229") and data[4] < 30
-        if firmware not in MINI_FIRMWARE or not (directory or slot_name):
+    def send_preset_read(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        directory = data in (b"\x00\x01\x01\x14", b"\x00\x01\x01\x22")
+        slot_name = len(data) == 5 and data[:4] == b"\x00\x01\x02\x29" and data[4] < slot_count(firmware)
+        if firmware not in USB_PRESET_FIRMWARE or not (directory or slot_name):
+            raise DspError("unsupported_usb_request")
+        self._send_report(data, deadline)
+
+    def send_preset_write(self, data: bytes, deadline: float, *, firmware: str) -> None:
+        count = slot_count(firmware)
+        finish = data == b"\x00\x01\x01\x12"
+        recall = len(data) == 5 and data[:4] == b"\x00\x01\x02\x20" and data[4] <= count
+        store = len(data) == 5 and data[:4] == b"\x00\x01\x02\x21" and 1 <= data[4] <= count
+        name = (len(data) == 4 + PRESET_NAME_SIZE and data[:4] == b"\x00\x01\x0f\x26"
+                and bool(data[4:].rstrip(b" ")) and all(0x20 <= byte <= 0x7E for byte in data[4:]))
+        if firmware not in USB_PRESET_FIRMWARE or not (finish or recall or store or name):
             raise DspError("unsupported_usb_request")
         self._send_report(data, deadline)
 

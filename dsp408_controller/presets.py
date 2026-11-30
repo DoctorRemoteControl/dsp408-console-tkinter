@@ -2,7 +2,15 @@
 
 from dataclasses import dataclass
 
-from .protocol import FIR_FIRMWARE, MINI_FIRMWARE, PRESET_NAME_SIZE, ActivePreset, DspError, decode_label
+from .protocol import (
+    CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, COMPACT_METER_LAYOUTS, FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE,
+    MINI_FIRMWARE, PRESET_NAME_SIZE, ActivePreset, DspError, decode_label,
+)
+
+FIR_PRESET_FIRMWARE = (FIR_FIRMWARE, FIR_LINK_READ_ONLY_FIRMWARE)
+USB_PRESET_FIRMWARE = (
+    *MINI_FIRMWARE, CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, *COMPACT_METER_LAYOUTS, *FIR_PRESET_FIRMWARE,
+)
 
 
 @dataclass(frozen=True)
@@ -32,7 +40,7 @@ class PresetDirectory:
 def slot_count(firmware: str) -> int:
     if firmware in MINI_FIRMWARE:
         return 30
-    return 19 if firmware == FIR_FIRMWARE else 20
+    return 19 if firmware in FIR_PRESET_FIRMWARE else 20
 
 
 def encode_preset_name(name: str) -> bytes:

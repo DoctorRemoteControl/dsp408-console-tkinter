@@ -63,12 +63,12 @@ offline, disconnect and select **Simulator** under **Device connection**.
 
 | Firmware | LAN | Linux USB HID |
 | --- | --- | --- |
-| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters and settings reads. Edit PEQ, input gates, output compressors and output limiters on independent channels |
-| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters and settings reads. Edit gain, mute, polarity, delay, output crossovers and FIR/IIR mode, PEQ, input gates, input compressors and output limiters on independent channels |
-| FIR408 V0115P | Live meters and channel link edits | Live meters and read-only channel links |
-| DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters and read-only crossovers and channel links |
-| DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters and read-only crossovers, channel links, dynamics and test tone |
-| `4x4MINI V010` and `4x4MINIPRO V010` | USB HID connection required | Live meters, read-only settings and preset directory, and checked channel link edits |
+| DSP408 V0104 | Live meters, settings and preset reads, supported settings edits, channel link edits and preset recall/store | Live meters, settings reads and preset recall/store. Edit PEQ, input gates, output compressors and output limiters on independent channels |
+| FIR408 V0113P | Live meters, read-only channel links, supported settings edits and preset recall/store | Live meters, settings reads and preset recall/store. Edit gain, mute, polarity, delay, output crossovers and FIR/IIR mode, PEQ, input gates, input compressors and output limiters on independent channels |
+| FIR408 V0115P | Live meters and channel link edits | Live meters, read-only channel links and preset recall/store |
+| DSP204 and DSP206 V0104 / V0104P | Live meters and channel link, gain, mute, delay, crossover, PEQ, routing, dynamics and test tone edits | Live meters, read-only crossovers and channel links, and preset recall/store |
+| DSP408 V0104P | Live meters, channel link edits and read-only crossovers, dynamics and test tone | Live meters, read-only crossovers, channel links, dynamics and test tone, and preset recall/store |
+| `4x4MINI V010` and `4x4MINIPRO V010` | USB HID connection required | Live meters, read-only settings, preset recall/store and checked channel link edits |
 
 ### DSP408 V0104P
 
@@ -135,12 +135,12 @@ polarity, output delays, channel groups, the four-by-four routing matrix,
 both output crossovers, seven PEQ bands per output with band and global
 bypass, input gates and output compressors. **Test tone** reads the source
 and stored sine frequency. Opening **Presets** reads the active slot, live name
-and all 30 user slots with their reported names and occupancy.
+and all 30 user slots with their reported names and occupancy. The same view
+loads factory or occupied user presets and saves the current settings to a user slot.
 
 ## Mini preset simulation
 
-Mini preset recall and store are available only in the offline simulator.
-While disconnected, choose **Simulator** under **Device connection**, select a firmware
+To try Mini preset recall and store offline, choose **Simulator** under **Device connection**, select a firmware
 identity and connect, then open **Presets**.
 The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
@@ -282,11 +282,12 @@ applied one output at a time. The app compares the complete record
 before writing and verifies it again after the ACK. Records with unsupported
 stored ratio or knee values are read-only.
 
-### LAN presets
+### Device presets
 
-On DSP408 V0104 and FIR408 V0113P, open **Presets** over LAN for the active
-preset, factory preset F00 and all user slots. DSP408 V0104 has 20 user slots
-and FIR408 V0113P has 19.
+Open **Presets** for the active preset, factory preset F00 and the user slots.
+The DSP204, DSP206 and DSP408 have 20 user slots. The FIR408 has 19, and the
+Mini and Mini Pro have 30. Presets are available over USB for every firmware in the
+support table. DSP408 V0104 and FIR408 V0113P also support presets over LAN.
 Choose a populated slot and select **Load preset** to replace the active
 configuration. Before recall, the app rechecks the chosen slot and the active
 slot and name shown at confirmation. It then waits for the DSP acknowledgment,
@@ -299,10 +300,12 @@ To save the active settings, select a user slot and enter a name of 1 to
 14 printable ASCII characters. Confirm overwriting when the slot is
 occupied. The app checks the destination and the active preset before naming
 and again before writing to flash. It then verifies slot occupancy and the saved name.
-This confirms the directory entry. Verifying every stored parameter
-requires loading the preset and reading its configuration. The V0104 U20
-selector follows the original editor and is verified in simulation. Device
-verification of a V0104 U20 save is pending.
+Over USB, it also reads the full working configuration and confirms the active slot
+and name. Verifying every stored parameter requires loading the preset and reading
+its configuration. The USB sequences for Mini, Mini Pro, DSP204, DSP206, DSP408
+and FIR408 V0115P were tested against their original firmware with simulated
+storage. FIR408 V0113P USB directory reads were checked on hardware. Its writes
+were exercised with emulated HID reports.
 
 ### Meter behavior
 

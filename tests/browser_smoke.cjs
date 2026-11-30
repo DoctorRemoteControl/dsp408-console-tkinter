@@ -59,7 +59,13 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   const visibleIds = selector => page.locator(`button:is(${selector}):visible`).evaluateAll(tabs => tabs.map(tab => tab.id));
   assert.deepEqual(await visibleIds("#nav-common,#nav-inputs,#nav-outputs"), ["nav-common", "nav-inputs", "nav-outputs"]);
   assert.deepEqual(await visibleIds("#nav-overview,#nav-routing"), ["nav-overview", "nav-routing"]);
-  assert.ok(await page.locator("#open-presets").isHidden());
+  assert.ok(await page.locator("#open-presets").isVisible());
+  const presets = await page.evaluate(async () => {
+    const host = await (await import("/console-adapter.js")).createHost();
+    return host.request("presets-json");
+  });
+  assert.equal(presets.active_slot, "F00");
+  assert.equal(presets.slots.length, 19);
   assert.ok(await page.locator("#nav-geq").isHidden());
   await page.locator("#nav-outputs").click();
   assert.deepEqual(await page.locator("button[data-channel-tab]:visible").evaluateAll(tabs => tabs.map(tab => tab.dataset.channelTab)),

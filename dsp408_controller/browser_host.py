@@ -268,13 +268,7 @@ class BrowserHost:
                 for row, meter in zip(result["channels"], meters["channels"], strict=True):
                     row.update(meter)
         elif op in data.PRESETS:
-            directory = (
-                self.simulator.directory()
-                if self.simulator
-                else s.read_mini_presets()
-                if fw in MINI_FIRMWARE
-                else s.read_presets()
-            )
+            directory = self.simulator.directory() if self.simulator else s.read_presets()
             slots = directory.slots
             slot = directory.active.slot
             active_slot = slots[slot].label if slot is not None else None

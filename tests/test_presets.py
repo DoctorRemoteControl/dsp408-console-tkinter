@@ -4,12 +4,163 @@ from threading import Event, Timer
 from unittest.mock import patch
 
 from dsp408_controller.links import TcpLink
-from dsp408_controller.protocol import DspError, encode_frame
+from dsp408_controller.protocol import DspError, MINI_FIRMWARE, encode_frame
 from dsp408_controller.session import DspSession
-from tests.test_session import LoopbackDsp, SimulatedUsb, reply
+from tests.test_link_group_edits import emulated_hid
+from tests.test_session import LoopbackDsp, SimulatedDsp, SimulatedUsb, reply
 
 
 class PresetTests(unittest.TestCase):
+    def test_fir_usb_stores_and_recalls_the_last_slot(self):
+        for firmware, bare in (("FIR408 V0113P", False), ("FIR408 V0113P", True), ("FIR408 V0115P", False)):
+            dsp = SimulatedDsp(firmware, write_result="bare-name-ack" if bare else "normal")
+            dsp.native_preset_usb = True
+            dsp.config_overrides[146] = pack("<H", 221)
+            dsp.preset_configurations[0] = {146: pack("<H", 280)}
+            with self.subTest(firmware=firmware, bare=bare), emulated_hid(dsp) as link:
+                session = DspSession(link)
+                directory = session.read_presets()
+                status, stored = session.store_preset(directory.slots[19], "Stage", overwrite=False,
+                                                     reviewed_active=directory.active)
+                self.assertEqual((status, stored.label, stored.name), ("verified", "U19", "Stage"))
+                session.read_meters()
+                self.assertEqual(session.recall_preset(directory.slots[0])[0], "verified")
+                self.assertEqual(dsp.config_overrides[146], pack("<H", 280))
+                session.read_meters()
+                start = len(dsp.requests)
+                self.assertEqual(session.recall_preset(stored)[0], "verified")
+                self.assertEqual(dsp.config_overrides[146], pack("<H", 221))
+                self.assertIn((0x27, (31,)), dsp.requests[start:])
+
+    def test_fir_usb_bare_name_ack_requires_live_name_before_flash(self):
+        dsp = SimulatedDsp("FIR408 V0113P", write_result="bare-name-ack")
+        dsp.config_overrides[2] = b"Running       "
+        respond = dsp.respond
+
+        def no_rename(request):
+            response = respond(request)
+            if request[3] == 0x26:
+                dsp.config_overrides[2] = b"Running       "
+            return response
+
+        with patch.object(dsp, "respond", side_effect=no_rename), emulated_hid(dsp) as link:
+            session = DspSession(link)
+            directory = session.read_presets()
+            with self.assertRaisesRegex(DspError, "store_unverified"):
+                session.store_preset(directory.slots[1], "Stage", overwrite=False, reviewed_active=directory.active)
+            self.assertIn((0x26, tuple(b"Stage         ")), dsp.requests)
+            self.assertNotIn((0x21, (1,)), dsp.requests)
+
+    def test_classic_usb_stores_and_recalls_last_user_slot_with_model_block_geometry(self):
+        for model, blocks in (("DSP204", 15), ("DSP206", 19), ("DSP408", 29)):
+            for revision in ("V0104", "V0104P"):
+                dsp = SimulatedDsp(f"{model} {revision}")
+                dsp.native_preset_usb = True
+                dsp.config_overrides.update({2: b"Live          ", 148: pack("<H", 221)})
+                dsp.preset_configurations[0] = {148: pack("<H", 280)}
+                with self.subTest(model=model, revision=revision), emulated_hid(dsp) as link:
+                    session = DspSession(link)
+                    directory = session.read_presets()
+                    self.assertEqual(len(directory.slots), 21)
+                    self.assertEqual(directory.slots[-1].label, "U20")
+                    status, slot = session.store_preset(directory.slots[-1], "Stage", overwrite=False,
+                                                       reviewed_active=directory.active)
+                    self.assertEqual((status, slot.name, session.active_preset.slot), ("verified", "Stage", 20))
+                    self.assertIn((0x21, (20,)), dsp.requests)
+                    session.read_meters()
+
+                    self.assertEqual(session.recall_preset(directory.slots[0])[0], "verified")
+                    self.assertEqual(dsp.config_overrides[148], pack("<H", 280))
+                    session.read_meters()
+                    start = len(dsp.requests)
+                    self.assertEqual(session.recall_preset(slot)[0], "verified")
+                    self.assertEqual(dsp.config_overrides[148], pack("<H", 221))
+                    self.assertEqual((session.active_preset.slot, session.active_preset.name), (20, "Stage"))
+                    block_reads = [args for cmd, args in dsp.requests[start:] if cmd == 0x27]
+                    self.assertEqual(block_reads, [*((n,) for n in range(blocks)), (0,)])
+
+    def test_mini_usb_stores_then_recalls_an_independent_slot_image(self):
+        from tests.test_mini_settings import mini_usb
+
+        for firmware in MINI_FIRMWARE:
+            dsp = mini_usb(firmware).dsp
+            with self.subTest(firmware=firmware), emulated_hid(dsp) as link:
+                session = DspSession(link)
+                directory = session.read_presets()
+                start = len(dsp.requests)
+                outcome, stored = session.store_preset(directory.slots[1], "Stage", overwrite=False,
+                                                       reviewed_active=directory.active)
+                self.assertEqual((outcome, stored.label, stored.name), ("verified", "U01", "Stage"))
+                self.assertEqual((session.active_preset.slot, session.active_preset.name), (1, "Stage"))
+                self.assertEqual([request for request in dsp.requests[start:] if request[0] in (0x12, 0x21, 0x26)],
+                                 [(0x26, tuple(b"Stage         ")), (0x21, (1,)), (0x12, ())])
+                with self.assertRaisesRegex(DspError, "preset_waiting_for_meter"):
+                    session.recall_preset(stored)
+                session.read_meters()
+
+                dsp.config_overrides[34] = pack("<H", 280)
+                self.assertEqual(session.read_mini_settings().channels[0].gain_db, 0)
+                before = session.read_presets()
+                start = len(dsp.requests)
+                self.assertEqual(session.recall_preset(before.slots[1]), ("verified", stored))
+                self.assertEqual(dsp.requests[start:], [
+                    (0x22, ()), (0x29, (0,)), (0x20, (1,)), (0x14, ()),
+                    *((0x27, (block,)) for block in range(10)), (0x12, ()), (0x27, (0,)), (0x14, ()),
+                ])
+                state = session.read_mini_settings()
+                self.assertEqual(state.channels[0].gain_db, -20)
+                self.assertEqual(state.tone.source_raw, 0)
+                self.assertEqual(state.tone.sine_selector, 0)
+
+    def test_mini_usb_requires_a_correlated_name_reply_before_flash(self):
+        from tests.test_mini_settings import mini_usb
+
+        for fault in ("bare-name-ack", "bad-name-ack", "changed-after-name"):
+            dsp = mini_usb(MINI_FIRMWARE[0]).dsp
+            dsp.write_result = fault
+            with self.subTest(fault=fault), emulated_hid(dsp) as link:
+                session = DspSession(link)
+                directory = session.read_presets()
+                with self.assertRaisesRegex(DspError, "store_unverified"):
+                    session.store_preset(directory.slots[1], "New", overwrite=False, reviewed_active=directory.active)
+                self.assertIn((0x26, tuple(b"New           ")), dsp.requests)
+                self.assertFalse(any(command in (0x21, 0x12) for command, _ in dsp.requests))
+                with self.assertRaisesRegex(DspError, "reconnect_required"):
+                    session.read_presets()
+
+    def test_mini_usb_uncertain_flash_is_not_retried(self):
+        from tests.test_mini_settings import mini_usb
+
+        for fault in ("no-flash-ack", "no-store-completion", "wrong-store-slot", "wrong-stored-name", "missing-flag"):
+            dsp = mini_usb(MINI_FIRMWARE[1]).dsp
+            dsp.write_result = fault
+            with self.subTest(fault=fault), emulated_hid(dsp) as link:
+                session = DspSession(link)
+                directory = session.read_presets()
+                with self.assertRaisesRegex(DspError, "store_unverified"):
+                    session.store_preset(directory.slots[2], "New", overwrite=False, reviewed_active=directory.active)
+                self.assertEqual(dsp.requests.count((0x21, (2,))), 1)
+                with self.assertRaisesRegex(DspError, "reconnect_required"):
+                    session.read_meters()
+
+    def test_mini_usb_store_detects_a_live_rename_during_readback(self):
+        from tests.test_mini_settings import mini_usb
+
+        dsp = mini_usb(MINI_FIRMWARE[0]).dsp
+        respond = dsp.respond
+
+        def rename_during_dump(request):
+            if dsp.received_flash_write and request[3:] == b"\x27\x09":
+                dsp.config_overrides[2] = b"Other         "
+            return respond(request)
+
+        with patch.object(dsp, "respond", side_effect=rename_during_dump), emulated_hid(dsp) as link:
+            session = DspSession(link)
+            directory = session.read_presets()
+            with self.assertRaisesRegex(DspError, "store_unverified"):
+                session.store_preset(directory.slots[1], "Stage", overwrite=False, reviewed_active=directory.active)
+            self.assertEqual(dsp.requests.count((0x21, (1,))), 1)
+
     def test_catalog_reports_actual_active_and_empty_slots_with_stored_names(self):
         for firmware, count in (("DSP408 V0104", 20), ("FIR408 V0113P", 19)):
             with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
@@ -188,15 +339,25 @@ class PresetTests(unittest.TestCase):
                 gate.set()
                 timer.join()
 
-    def test_usb_and_unoccupied_slots_do_not_send_recall(self):
-        usb = SimulatedUsb("FIR408 V0113P")
-        session = DspSession(usb)
-        usb.dsp.requests.clear()
-        with self.assertRaisesRegex(DspError, "read_only"):
-            session.read_presets()
-        with self.assertRaisesRegex(DspError, "read_only"):
-            session.recall_preset(None)
-        self.assertFalse(usb.dsp.requests)
+    def test_fir_v0113p_reads_usb_directory(self):
+        dsp = SimulatedUsb("FIR408 V0113P").dsp
+        dsp.preset_flags[18] = 0xFF
+        dsp.preset_names[18] = b"Stage"
+        dsp.active_slot = 19
+        dsp.config_overrides[2] = b"Working".ljust(14, b" ")
+        with emulated_hid(dsp) as link:
+            session = DspSession(link)
+            start = len(dsp.requests)
+            directory = session.read_presets()
+            self.assertEqual((directory.active.slot, directory.active.name), (19, "Working"))
+            self.assertEqual((directory.slots[19].label, directory.slots[19].name), ("U19", "Stage"))
+            self.assertFalse(directory.slots[1].occupied)
+            self.assertEqual(dsp.requests[start:], [
+                (0x14, ()), (0x27, (0,)), (0x22, ()), *((0x29, (index,)) for index in range(19)),
+                (0x27, (0,)), (0x14, ()),
+            ])
+
+    def test_unoccupied_slots_do_not_send_recall(self):
         with LoopbackDsp("DSP408 V0104") as peer, TcpLink.open(*peer.server_address) as link:
             session = DspSession(link)
             empty = session.read_presets().slots[20]

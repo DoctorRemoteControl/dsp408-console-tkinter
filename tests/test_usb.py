@@ -65,18 +65,37 @@ class UsbTests(unittest.TestCase):
             self.assertEqual(link.receive(deadline), payload)
         write.assert_called_once_with(17, b"\x00" + encode_frame(b"\x00\x01\x01\x40").ljust(64, b"\x00"))
 
-    def test_native_mini_directory_reads_are_identity_and_slot_bound(self):
+    def test_native_preset_directory_reads_are_identity_and_slot_bound(self):
         link = HidLink(17)
         with patch.object(link, "_send_report") as send:
-            for raw in ("00010114", "00010122", "000102291d"):
-                packet = bytes.fromhex(raw)
-                link.send_mini_preset_read(packet, 1, firmware="4x4MINIPRO V010")
-                send.assert_called_with(packet, 1)
+            for firmware, last_slot in (("4x4MINIPRO V010", "1d"), ("FIR408 V0113P", "12")):
+                for raw in ("00010114", "00010122", "00010229" + last_slot):
+                    packet = bytes.fromhex(raw)
+                    link.send_preset_read(packet, 1, firmware=firmware)
+                    send.assert_called_with(packet, 1)
             send.reset_mock()
             for firmware, raw in (("4x4MINI V010", "000102291e"), ("4x4MINI V010", "0001022000"),
-                                  ("FIR408 V0113P", "00010122")):
+                                  ("FIR408 V0113P", "0001022913"), ("FIR408 V0115P", "0001022913"),
+                                  ("unknown", "00010122")):
                 with self.subTest(firmware=firmware, raw=raw), self.assertRaises(DspError):
-                    link.send_mini_preset_read(bytes.fromhex(raw), 1, firmware=firmware)
+                    link.send_preset_read(bytes.fromhex(raw), 1, firmware=firmware)
+            send.assert_not_called()
+
+    def test_native_preset_write_rejects_out_of_range_selectors_and_invalid_names(self):
+        link = HidLink(17)
+        with patch.object(link, "_send_report") as send:
+            for firmware, request in (
+                ("4x4MINI V010", bytes.fromhex("000103201e00")),
+                ("4x4MINI V010", bytes.fromhex("000102201f")),
+                ("4x4MINI V010", bytes.fromhex("0001022100")),
+                ("4x4MINI V010", bytes.fromhex("000102211f")),
+                ("4x4MINI V010", bytes.fromhex("00010f26") + b" " * 14),
+                ("4x4MINI V010", bytes.fromhex("00010f26") + b"\0" + b" " * 13),
+                ("FIR408 V0113P", bytes.fromhex("0001022014")),
+                ("unknown", bytes.fromhex("0001022000")),
+            ):
+                with self.subTest(firmware=firmware, request=request), self.assertRaisesRegex(DspError, "unsupported_usb_request"):
+                    link.send_preset_write(request, 1, firmware=firmware)
             send.assert_not_called()
 
     def test_usb_rejects_parameter_write_and_invalid_paths(self):
