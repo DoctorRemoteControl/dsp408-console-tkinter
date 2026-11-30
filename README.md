@@ -177,7 +177,9 @@ displayed after a complete pass. A damaged frame or invalid block reply
 ends the attempt and reports the cause.
 
 On DSP408 V0104 or FIR408 V0113P, enter a gain between −60 and +12 dB
-and select **Apply** or press Enter.
+and select **Apply** or press Enter. The DSP stores gain in 0.5 dB steps
+from −60 to −20 dB and 0.1 dB steps above −20 dB. For example, a target
+of −24.3 dB is confirmed as −24.5 dB.
 The mute button shows the channel's current state and toggles it. The app
 waits for the DSP acknowledgment and reads the configuration block before
 updating the confirmed value. If the readback differs, it displays the actual

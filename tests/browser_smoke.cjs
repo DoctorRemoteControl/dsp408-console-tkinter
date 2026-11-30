@@ -44,13 +44,14 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   await page.locator(".host-fields select").nth(1).selectOption("/dev/hidraw-test");
   await page.locator("#host-connect").click();
   await page.locator('#connection[data-state="online"]').waitFor();
-  for (const [channel, value] of [["InD", "-7"], ["Out6", "-9"]]) {
+  for (const [channel, requested, confirmed] of [["InD", "-7.1", "-7,1 dB"], ["Out6", "-24.3", "-24,5 dB"]]) {
     const strip = page.locator(`.channel[data-channel="${channel}"]`);
     await strip.locator(".strip-disclosure").click();
-    await strip.getByRole("slider").fill(value);
+    await strip.getByRole("slider").fill(requested);
     await strip.locator(".gain-form button").click();
-    await strip.getByText(/Verstärkung bestätigt/).waitFor();
-    assert.equal(await strip.locator(".gain-now").textContent(), value + ",0 dB");
+    await strip.getByText("Verstärkung bestätigt · " + confirmed, {exact: true}).waitFor();
+    assert.equal(await strip.locator(".gain-now").textContent(), confirmed);
+    assert.equal(await strip.locator(".gain-draft").textContent(), confirmed);
   }
   assert.deepEqual(await page.locator(".view-tabs [data-view]").evaluateAll(tabs => tabs.map(tab => tab.dataset.view)),
     ["overview", "routing", "channel", "eq", "crossover", "dynamics", "presets"]);

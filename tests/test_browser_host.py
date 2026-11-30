@@ -60,12 +60,16 @@ class BrowserHostTests(unittest.TestCase):
             self.assertEqual(desc["outputs"][-1], "Out8")
             self.assertIn("Out8", desc["readChannels"]["fir-backup"])
             row = self.host.read("status", {})
-            body = dict(channel="Out8", value="-3", settings_version=row["settings_version"])
-            self.assertTrue(self.host.write("gain", body)["ok"])
+            body = dict(channel="Out8", value="-24.3", settings_version=row["settings_version"])
+            result = self.host.write("gain", body)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["outcome"], "verified")
+            self.assertEqual(result["readback"], {"id": "Out8", "gain_db": -24.5})
+            self.assertIn((0x34, (11, 71, 0)), peer.dsp.requests)
             with self.assertRaises(HostError):
                 self.host.write("gain", body)
             actual = self.host.read("channel-status", {})["channels"][-1]
-            self.assertEqual(actual["gain_db"], -3)
+            self.assertEqual(actual["gain_db"], -24.5)
             self.assertEqual(len(self.host.read("peq-json", {"channel": "Out8"})["bands"]), 9)
             self.host.disconnect()
 
