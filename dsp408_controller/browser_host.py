@@ -221,6 +221,8 @@ class BrowserHost:
                 clip=m.clip if m else None,
                 limiter_active=m.limiter if m else None,
             )
+            if self.firmware == FIR_FIRMWARE and m and m.panel_limit is not None:
+                row["output_dynamics"] = dict(overview_indicator=m.panel_limit)
             if c in outputs and m and (uses_classic_meters(self.firmware) or self.firmware in MINI_FIRMWARE):
                 row["output_dynamics"] = dict(overview_indicator=m.panel_limit, compressor_active=m.compressor)
                 if self.firmware in MINI_FIRMWARE:

@@ -581,6 +581,21 @@ def decode_mini_meters(
     return tuple(meters), (bool(signal) if signal <= 1 else None, bool(clip) if clip <= 1 else None)
 
 
+def fir_limiter_address(output: int) -> int:
+    return 658 + 108 * (output - FIRST_OUTPUT)
+
+
+def _fir_panel_limit(output: int, active: bool, blocks: dict[int, bytes]) -> bool | None:
+    address = fir_limiter_address(output)
+    ratio = read_word(address, blocks)
+    threshold = read_word(address + 8, blocks)
+    if ratio == 0 or threshold == CLASSIC_LIMITER_BYPASS_THRESHOLD:
+        return False
+    if ratio is None or threshold is None:
+        return None
+    return active
+
+
 def decode_meters(
     firmware: str, data: bytes, blocks: dict[int, bytes] | None = None,
 ) -> tuple[Meter, ...]:
@@ -618,7 +633,9 @@ def decode_meters(
         if index >= FIRST_OUTPUT:
             mask = 1 << (index - FIRST_OUTPUT)
             limiter = bool(data[41] & mask)
-            if classic:
+            if firmware == FIR_FIRMWARE:
+                panel_limit = _fir_panel_limit(index, limiter, configuration)
+            elif classic:
                 compressor = bool(data[40] & mask)
                 panel_limit = _classic_panel_limit(firmware, index, compressor, limiter, configuration)
         meters.append(Meter(level, clip, limiter, compressor, panel_limit, editor_level_db=editor_level))

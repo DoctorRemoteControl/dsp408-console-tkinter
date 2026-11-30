@@ -6,7 +6,7 @@ from struct import pack, unpack
 from .protocol import (
     BLOCK_SIZE, CHANNELS, CLASSIC_OUTPUT_LIMITER_ADDRESS, CLASSIC_OUTPUT_RECORD_STRIDE,
     COMPACT_METER_LAYOUTS, COMPACT_OUTPUT_DYNAMICS_SIZE, FIR_FIRMWARE, FIRST_OUTPUT,
-    DspError, _read_field, compact_output_dynamics_address, threshold_word,
+    DspError, _read_field, compact_output_dynamics_address, fir_limiter_address, threshold_word,
 )
 
 RATIO_LABELS = ("1:1.0", "1:1.1", "1:1.3", "1:1.5", "1:1.7", "1:2.0", "1:2.5", "1:3.0",
@@ -50,7 +50,7 @@ class LimiterState:
 def limiter_location(firmware: str, output: int) -> tuple[int, int]:
     slot = output - FIRST_OUTPUT
     if firmware == FIR_FIRMWARE:
-        return 658 + 108 * slot, 10
+        return fir_limiter_address(output), 10
     if firmware in COMPACT_METER_LAYOUTS:
         return compact_output_dynamics_address(output) + 10, 8
     return CLASSIC_OUTPUT_LIMITER_ADDRESS + CLASSIC_OUTPUT_RECORD_STRIDE * slot, 8

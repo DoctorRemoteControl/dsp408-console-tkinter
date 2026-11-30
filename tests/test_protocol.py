@@ -97,6 +97,20 @@ class ProtocolTests(unittest.TestCase):
             self.assertIsNone(invalid.editor_level_db)
             self.assertAlmostEqual(half.level_db, 34.48 if firmware.endswith("113P") else -6.02, places=2)
 
+    def test_fir_panel_limit_respects_the_synchronized_ratio_and_threshold(self):
+        payload = bytearray.fromhex("01 00 2B 40") + bytes(42)
+        payload[41] = 0xff
+        config = bytearray(1556)
+        for i, (ratio, threshold) in enumerate(((0, 80), (15, 220), (15, 80))):
+            start = 658 + 108 * i
+            struct.pack_into("<H", config, start, ratio)
+            struct.pack_into("<H", config, start + 8, threshold)
+        blocks = {i: config[i * 50:(i + 1) * 50] for i in range(32)}
+        outputs = decode_meters("FIR408 V0113P", payload, blocks)[4:7]
+        self.assertEqual([m.limiter for m in outputs], [True, True, True])
+        self.assertEqual([m.panel_limit for m in outputs], [False, False, True])
+        self.assertIsNone(decode_meters("FIR408 V0113P", payload)[4].panel_limit)
+
     def test_fir_meter_clip_uses_each_firmwares_valid_samples_and_evidence_bounds(self):
         for firmware in ("FIR408 V0113P", "FIR408 V0115P"):
             measured = firmware == "FIR408 V0113P"
