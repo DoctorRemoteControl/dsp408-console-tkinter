@@ -71,7 +71,7 @@ class ConsoleServer(ThreadingHTTPServer):
     def _require_selection(self, payload):
         self._require_tab(payload)
         device = self.host.selected
-        if (payload.get("identity") != device.identity or
+        if (payload.get("identity") != self.host.identity or
                 payload.get("deviceId", device.device_id) != device.device_id):
             raise ConnectionChanged("The connection changed. Reload the console.", 409)
 

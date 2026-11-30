@@ -104,7 +104,6 @@ class BrowserDevice:
         self.native = ExitStack()
         self.session = self.preview = None
         self.transport = self.target = self.firmware = None
-        self.identity = secrets.token_hex(16)
         self.snapshots = {}
         self.sequence = 0
 
@@ -158,7 +157,6 @@ class BrowserDevice:
             writes=[*actions, *writes],
             target=self.target,
             deviceId=self.device_id,
-            identity=self.identity,
             canQuit=True,
             bandCounts={c: 7 for c in outputs} if self.firmware in MINI_FIRMWARE else {},
         )
@@ -609,10 +607,7 @@ class BrowserHost:
         self.closing = set()
         self.simulations = {}
         self.selected = BrowserDevice(self.plans)
-
-    @property
-    def identity(self):
-        return self.selected.identity
+        self.identity = secrets.token_hex(16)
 
     @property
     def session(self):
@@ -636,8 +631,14 @@ class BrowserHost:
         return self.devices[device_id]
 
     def select(self, device_id):
-        self.selected = self.device(device_id)
+        self._select(self.device(device_id))
         return self.describe()
+
+    def _select(self, device):
+        if self.selected is not device:
+            # Returning to an open device requires a fresh browser binding.
+            self.selected = device
+            self.identity = secrets.token_hex(16)
 
     def connect(self, options, *, authorize=None):
         transport = options.get("transport")
@@ -693,7 +694,8 @@ class BrowserHost:
             with self.lock:
                 if authorize:
                     authorize()
-                self.devices[device_id] = self.selected = device
+                self.devices[device_id] = device
+                self._select(device)
                 return self.describe()
         except BaseException:
             device.close()
@@ -708,7 +710,7 @@ class BrowserHost:
             del self.devices[device.device_id]
             self.closing.add(device.device_id)
         if self.selected is device:
-            self.selected = next(iter(self.devices.values()), None) or BrowserDevice(self.plans)
+            self._select(next(iter(self.devices.values()), None) or BrowserDevice(self.plans))
         return removed
 
     def close(self, device):
@@ -732,11 +734,11 @@ class BrowserHost:
         devices = list(self.devices.values())
         self.closing.update(self.devices)
         self.devices.clear()
-        self.selected = BrowserDevice(self.plans)
+        self._select(BrowserDevice(self.plans))
         return devices
 
     def describe(self):
-        return self.selected.describe()
+        return dict(self.selected.describe(), identity=self.identity)
 
     def read(self, op, query):
         return self.selected.read(op, query)

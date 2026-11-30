@@ -381,7 +381,8 @@ test("installed browser adapter keeps both simulations available across device s
     const host = (await import("/console-adapter.js")).createHost();
     return host.selectDevice(id);
   }, left.deviceId);
-  assert.equal(switched.identity, left.identity);
+  assert.equal(switched.deviceId, left.deviceId);
+  assert.notEqual(switched.identity, left.identity);
   await page.reload();
   assert.equal(await page.evaluate(async () => {
     const host = (await import("/console-adapter.js")).createHost();
