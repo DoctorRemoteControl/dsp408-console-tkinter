@@ -1084,13 +1084,17 @@ class DspSession:
 
         fir = self.firmware == FIR_FIRMWARE
 
-        def name_ack(reply: bytes) -> bool:
-            return len(reply) == 4 or (fir and len(reply) == 5 + PRESET_NAME_SIZE
-                                       and reply[4] <= slot_count(self.firmware) and reply[5:] == raw_name)
-
         self._prepare_write()
         try:
-            self._query(0x26, tuple(raw_name), reply_command=0x01, matches=name_ack, retry=False)
+            name_ack = self._query(0x26, tuple(raw_name), reply_command=0x01, retry=False)
+            if len(name_ack) != 4:
+                if (not fir or len(name_ack) != 5 + PRESET_NAME_SIZE
+                        or name_ack[4] > slot_count(self.firmware) or name_ack[5:] != raw_name):
+                    raise DspError("invalid_stored_preset")
+                # Naming applies to the working preset, before the destination is sent.
+                active_slot = reviewed_active.slot if reviewed_active is not None else self._read_active_slot()
+                if name_ack[4] != active_slot:
+                    raise DspError("preset_changed_after_naming")
             # Separate the identical write ACKs with a correlated directory read.
             if self._read_store_target(current.number) != baseline:
                 raise DspError("preset_slot_changed_after_naming")

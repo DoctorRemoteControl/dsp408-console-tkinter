@@ -16,18 +16,48 @@ class StoreTests(unittest.TestCase):
                 session = DspSession(link)
                 target = session.read_presets().slots[slot]
                 start = len(peer.dsp.requests)
-                status, stored = session.store_preset(target, "Stage  ", overwrite=False)
-                self.assertEqual((status, stored.occupied, stored.name), ("verified", True, "Stage"))
+                status, stored = session.store_preset(target, "  Stage  ", overwrite=False)
+                self.assertEqual((status, stored.occupied, stored.name), ("verified", True, "  Stage"))
                 entry = [(0x22, ()), (0x29, (slot - 1,))]
+                check_name_ack_slot = [(0x14, ())] if firmware == "FIR408 V0113P" else []
                 self.assertEqual(peer.dsp.requests[start:], [
-                    *entry, (0x26, tuple(b"Stage         ")), *entry, (0x21, (slot,)), (0x12, ()),
+                    *entry, (0x26, tuple(b"  Stage       ")), *check_name_ack_slot, *entry, (0x21, (slot,)), (0x12, ()),
                     *entry, (0x27, (0,)), (0x14, ()),
                 ])
                 self.assertEqual(session.active_preset.slot, slot if slot == 19 else 0)
-                self.assertEqual(session.active_preset.name, "Stage")
+                self.assertEqual(session.active_preset.name, "  Stage")
                 with self.assertRaisesRegex(DspError, "preset_waiting_for_meter"):
                     session.set_gain(11, -6)
                 self.assertEqual(len(session.read_meters()), 12)
+
+    def test_contradictory_naming_ack_stops_before_flash_even_if_a_generic_ack_follows(self):
+        for checked in (True, False):
+            with (self.subTest(checked=checked), LoopbackDsp("FIR408 V0113P") as peer,
+                  TcpLink.open(*peer.server_address) as link):
+                session = DspSession(link)
+                directory = session.read_presets()
+                name = b"New".ljust(14, b" ")
+                naming = (0x26, tuple(name))
+                # The ACK reports the destination as active although the live selector is F00.
+                peer.reply_overrides[naming] = encode_frame(reply(1, bytes((1,)) + name)) + encode_frame(reply(1))
+                with self.assertRaisesRegex(DspError, "store_unverified"):
+                    session.store_preset(directory.slots[1], "New", overwrite=False,
+                                         reviewed_active=directory.active if checked else None)
+                self.assertEqual(peer.dsp.requests.count(naming), 1)
+                self.assertNotIn((0x21, (1,)), peer.dsp.requests)
+                with self.assertRaisesRegex(DspError, "reconnect_required"):
+                    session.read_presets()
+
+    def test_bare_fir_naming_ack_does_not_need_an_extra_selector_query(self):
+        with LoopbackDsp("FIR408 V0113P") as peer, TcpLink.open(*peer.server_address) as link:
+            session = DspSession(link)
+            before = session.read_presets().slots[1]
+            naming = (0x26, tuple(b"New".ljust(14, b" ")))
+            peer.reply_overrides[naming] = encode_frame(reply(1))
+            self.assertEqual(session.store_preset(before, "New", overwrite=False)[0], "verified")
+            start = peer.dsp.requests.index(naming)
+            stop = peer.dsp.requests.index((0x21, (1,)))
+            self.assertEqual(peer.dsp.requests[start + 1:stop], [(0x22, ()), (0x29, (0,))])
 
     def test_changed_occupancy_even_with_same_raw_name_returns_stale(self):
         with LoopbackDsp("FIR408 V0113P") as peer, TcpLink.open(*peer.server_address) as link:
