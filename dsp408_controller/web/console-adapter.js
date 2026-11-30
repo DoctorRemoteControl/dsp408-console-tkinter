@@ -84,7 +84,7 @@ function openService() {
   return {
     describe,
     listTargets: transport => call("targets", { transport }),
-    listDevices: () => call("devices"),
+    listDevices: ({ signal } = {}) => call("devices", {}, signal),
     selectDevice: id => connection("select", { id }),
     readDeviceMeters: (id, { signal } = {}) => call("device-meters", { id }, signal),
     connect: target => connection("connect", target),

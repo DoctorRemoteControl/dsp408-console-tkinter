@@ -359,15 +359,17 @@ test("installed browser adapter keeps both simulations available across device s
   const monitored = await page.evaluate(async () => {
     const host = (await import("/console-adapter.js")).createHost();
     const selected = await host.describe();
+    const cancelled = await host.listDevices({ signal: AbortSignal.abort() }).then(() => null, error => error.name);
     const devices = await host.listDevices();
     const levels = await Promise.all(devices.map(device => host.readDeviceMeters(device.id)));
     const state = await host.request("status");
-    return { selected: selected.deviceId, devices, counts: levels.map(sample => sample.channels.length),
+    return { selected: selected.deviceId, devices, cancelled, counts: levels.map(sample => sample.channels.length),
       muted: state.channels.find(channel => channel.id === "Out1").muted };
   });
   assert.equal(monitored.selected, right.deviceId);
   assert.deepEqual(monitored.devices.map(device => [device.id, device.label]),
     [[left.deviceId, "Left"], [right.deviceId, "Right"]]);
+  assert.equal(monitored.cancelled, "AbortError");
   assert.deepEqual(monitored.counts, [8, 8]);
   assert.equal(monitored.muted, false);
   await assert.rejects(page.evaluate(async previous => {
