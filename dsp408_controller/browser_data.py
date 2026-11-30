@@ -102,11 +102,11 @@ def features(firmware, session):
 
 
 def write_targets(session, writes):
-    guarded = {"crossover"}
+    guarded = {"crossover", "peq"}
     if session and session.compact_scalars:
-        guarded.update(("gain", "mute", "delay", "peq", "gate", "output-compressor", "limiter"))
+        guarded.update(("gain", "mute", "delay", "gate", "output-compressor", "limiter"))
     elif session and session.usb_processing_edits:
-        guarded.update(("gain", "mute", "delay", "phase", "peq", "gate", "input-compressor", "output-compressor",
+        guarded.update(("gain", "mute", "delay", "phase", "gate", "input-compressor", "output-compressor",
                         "limiter", "fir-mode"))
 
     independent = set()

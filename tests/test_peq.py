@@ -6,7 +6,7 @@ from dsp408_controller.equalizer import PeqBand, PeqValues, encode_peq_band
 from dsp408_controller.links import TcpLink
 from dsp408_controller.protocol import DspError
 from dsp408_controller.session import DspSession
-from tests.test_session import LoopbackDsp, SimulatedUsb
+from tests.test_session import LoopbackDsp, SimulatedUsb, set_unlinked_classic_crossovers, set_unlinked_fir_crossovers
 
 
 class PeqTests(unittest.TestCase):
@@ -64,7 +64,8 @@ class PeqTests(unittest.TestCase):
 
     def test_lan_edit_checks_current_record_and_then_exact_split_readback(self):
         with LoopbackDsp("FIR408 V0113P") as peer:
-            peer.dsp.config_overrides = {98: pack("<HHBB", 120, 170, 35, 0), 1436: b"\xf7\x00"}
+            set_unlinked_fir_crossovers(peer.dsp)
+            peer.dsp.config_overrides.update({98: pack("<HHBB", 120, 170, 35, 0), 1436: b"\xf7\x00"})
             with TcpLink.open(*peer.server_address) as link:
                 session = DspSession(link)
                 baseline = session.read_peq(0)[3]
@@ -73,8 +74,8 @@ class PeqTests(unittest.TestCase):
                 self.assertEqual(status, "verified")
                 self.assertEqual((band.gain_db, band.q_raw, band.filter_type, band.bypassed),
                                  (-3.1, 19, "low-shelf", False))
-                reads = [(0x27, (block,)) for block in (1, 2, 28)]
-                self.assertEqual(peer.dsp.requests[-7:], [
+                reads = [(0x27, (block,)) for block in (1, 2, 28, 3, 5, 8, 11)]
+                self.assertEqual(peer.dsp.requests[-(len(reads) * 2 + 1):], [
                     *reads, (0x33, (0, 3, 89, 0, 4, 1, 19, 1, 0)), *reads,
                 ])
 
@@ -88,12 +89,42 @@ class PeqTests(unittest.TestCase):
             self.assertTrue(actual.bypassed)
             self.assertFalse(peer.dsp.received_write)
 
+    def test_full_size_peq_requires_an_independent_channel_and_unchanged_neighbor_settings(self):
+        for firmware, links, mask in (("FIR408 V0113P", (152, 290), 1436), ("DSP408 V0104", (154, 294), 1412)):
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
+                independent = set_unlinked_fir_crossovers if firmware.startswith("FIR") else set_unlinked_classic_crossovers
+                independent(peer.dsp)
+                with TcpLink.open(*peer.server_address) as link:
+                    session = DspSession(link)
+                    before = session.read_peq(0)[0]
+                    values = PeqValues(1000, 1, 3, "peak", True)
+                    peer.dsp.config_overrides.update({links[0]: pack("<H", 3), links[1]: bytes(2)})
+                    with self.assertRaisesRegex(DspError, "peq_linked"):
+                        session.set_peq(0, 0, values, before)
+                    self.assertFalse(any(cmd == 0x33 for cmd, _ in peer.dsp.requests))
+                    independent(peer.dsp)
+                    respond = peer.dsp.respond
+
+                    def change_neighbor(request):
+                        result = respond(request)
+                        if request[3] == 0x33:
+                            peer.dsp.config_overrides[mask] = pack("<H", 3)
+                        return result
+
+                    with patch.object(peer.dsp, "respond", side_effect=change_neighbor):
+                        with self.assertRaisesRegex(DspError, "peq_unverified"):
+                            session.set_peq(0, 0, values, before)
+                    self.assertEqual(sum(cmd == 0x33 for cmd, _ in peer.dsp.requests), 1)
+                    with self.assertRaisesRegex(DspError, "reconnect_required"):
+                        session.read_peq(0)
+
     def test_missing_ack_or_readback_never_replays_peq_write(self):
         for behavior, error in (("no-ack", "write_unacknowledged"), ("no-readback", "readback_failed")):
             with (self.subTest(behavior=behavior),
                   LoopbackDsp("DSP408 V0104", write_result=behavior) as peer,
                   TcpLink.open(*peer.server_address) as link,
                   patch("dsp408_controller.session.REQUEST_TIMEOUT", 0.1)):
+                set_unlinked_classic_crossovers(peer.dsp)
                 session = DspSession(link)
                 baseline = session.read_peq(11)[8]
                 with self.assertRaisesRegex(DspError, error):
@@ -115,6 +146,7 @@ class PeqTests(unittest.TestCase):
         with LoopbackDsp("DSP408 V0104", write_result="mismatch") as peer:
             peer.dsp.config_overrides[1376] = pack("<HHBB", 120, 170, 35, 0)
             with TcpLink.open(*peer.server_address) as link:
+                set_unlinked_classic_crossovers(peer.dsp)
                 session = DspSession(link)
                 baseline = session.read_peq(11)[8]
                 status, actual = session.set_peq(11, 8, PeqValues(1000, 0, 3, "peak", True), baseline)

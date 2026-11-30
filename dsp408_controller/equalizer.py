@@ -142,6 +142,23 @@ def compact_peq_expected(before: bytes, band: int, target: PeqBand) -> bytes:
     return bytes(expected)
 
 
+def expected_peq_blocks(
+    firmware: str, channel: int, band: int, target: PeqBand, before: dict[int, bytes],
+) -> dict[int, bytearray]:
+    expected = {key: bytearray(before[key]) for key in peq_blocks(firmware, channel, band)}
+    base, mask = peq_locations(firmware, channel)
+    for offset, value in enumerate(target.write_args(band)[1:-1]):
+        block, pos = divmod(base + band * RECORD_SIZE + offset, BLOCK_SIZE)
+        expected[block][pos] = value
+    block, pos = divmod(mask + band // 8, BLOCK_SIZE)
+    bit = 1 << (band % 8)
+    if target.bypassed:
+        expected[block][pos] |= bit
+    else:
+        expected[block][pos] &= ~bit
+    return expected
+
+
 def encode_peq_band(values: PeqValues, baseline: PeqBand, *, compact: bool = False) -> PeqBand:
     """Encode one band. The compact keyword is accepted for compatibility with older clients."""
     if (type(values.gain_db) not in (int, float) or not -12 <= values.gain_db <= 12

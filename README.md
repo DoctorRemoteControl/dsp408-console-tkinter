@@ -242,11 +242,11 @@ Any rows already written remain on the DSP.
 ### Equalizer, routing and dynamics
 
 Open **PEQ** to load the selected channel's eight input or nine
-output bands. DSP408 V0104 and FIR408 V0113P support checked USB edits on
-independent channels. Select a band
-to set its frequency, Q, gain, filter type and bypass. The app rereads the
-band before saving so an external change can be reviewed. It then checks the
-complete band record and its bypass bit after the DSP acknowledges the write.
+output bands. On DSP408 V0104 and FIR408 V0113P, select an independent
+channel to edit frequency, Q, gain, filter type and bypass over Ethernet or USB.
+Before writing, the app rereads the band and checks its channel link group.
+After the DSP acknowledges the change, it checks the stored band, neighboring
+settings in the affected blocks, bypass bits and the channel link bank.
 PEQ gain is stored in tenths of a dB. The editor truncates the signed input toward zero,
 so −3.19 dB writes −3.1 dB. The console shows the original editor's 101 Q labels.
 For example, selector 38 displays as 3.6. Entering that value on another band

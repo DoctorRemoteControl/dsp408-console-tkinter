@@ -13,7 +13,7 @@ from .compressors import (
 )
 from .equalizer import (
     PeqBand, PeqValues, compact_peq_expected, compact_peq_state, decode_peq_band, encode_peq_band,
-    peq_band_count, peq_blocks, supports_compact_peq,
+    expected_peq_blocks, peq_band_count, peq_blocks, supports_compact_peq,
 )
 from .fir_coefficients import FIRST_TAP, coefficient_windows, decode_coefficient_window
 from .fir_generator import (
@@ -518,7 +518,7 @@ class DspSession:
         self._check_channel(index, editing=True, compact_edit=self.compact_scalars, usb_edit=self.fir_usb_channel_edits)
         raw = gain_word(value)
         if self.compact_scalars:
-            return self._apply_compact_scalar(index, 0x34, raw)
+            return self._apply_compact_scalar(index, 0x34, raw, reviewed)
         return self._apply_channel_scalar(index, 0x34, raw, "gain_db", reviewed)
 
     def set_mute(self, index: int, muted: bool, *, reviewed: Settings | None = None) -> bool:
@@ -526,14 +526,14 @@ class DspSession:
         if type(muted) is not bool:
             raise DspError("invalid_mute")
         if self.compact_scalars:
-            return self._apply_compact_scalar(index, 0x35, int(muted))
+            return self._apply_compact_scalar(index, 0x35, int(muted), reviewed)
         return self._apply_channel_scalar(index, 0x35, int(muted), "muted", reviewed)
 
     def set_delay(self, index: int, ms: float, *, reviewed: Settings | None = None) -> bool:
         self._check_channel(index, editing=True, compact_edit=self.compact_scalars, usb_edit=self.fir_usb_channel_edits)
         raw = delay_word(ms)
         if self.compact_scalars:
-            return self._apply_compact_scalar(index, 0x38, raw)
+            return self._apply_compact_scalar(index, 0x38, raw, reviewed)
         return self._apply_channel_scalar(index, 0x38, raw, "delay_ms", reviewed)
 
     def set_channel_name(
@@ -709,7 +709,9 @@ class DspSession:
             raise
         return self._test_tone
 
-    def set_test_tone(self, source: int, sine_selector: int | None = None) -> TestToneState:
+    def set_test_tone(
+        self, source: int, sine_selector: int | None = None, *, reviewed: TestToneState | None = None,
+    ) -> TestToneState:
         self._check_test_tone(write=True)
         if type(source) is not int or not ANALOG_SOURCE <= source <= SINE_SOURCE:
             raise DspError("invalid_test_tone")
@@ -719,14 +721,17 @@ class DspSession:
         ):
             raise DspError("invalid_test_tone")
 
-        if sine_selector is None:
+        if sine_selector is None or reviewed is not None:
             stored = self.read_test_tone()
-            if stored.frequency_hz is not None:
-                sine_selector = stored.sine_selector
-            elif source == ANALOG_SOURCE:
-                sine_selector = 0
-            else:
-                raise DspError("test_tone_selector_unknown")
+            if reviewed is not None and stored != reviewed:
+                raise DspError("test_tone_changed")
+            if sine_selector is None:
+                if stored.frequency_hz is not None:
+                    sine_selector = stored.sine_selector
+                elif source == ANALOG_SOURCE:
+                    sine_selector = 0
+                else:
+                    raise DspError("test_tone_selector_unknown")
 
         self._test_tone = None
         self._prepare_write()
@@ -1202,9 +1207,12 @@ class DspSession:
         target = encode_peq_band(values, baseline)
         if compact:
             return self._set_compact_peq(index, band, target, baseline)
-        blocks = peq_blocks(self.firmware, index, band)
+        link_addresses = channel_link_addresses(self.firmware, index)
+        blocks = tuple(dict.fromkeys((*peq_blocks(self.firmware, index, band),
+                                      *(address // BLOCK_SIZE for address in link_addresses))))
         try:
-            before = decode_peq_band(self.firmware, index, band, self._read_blocks(blocks))
+            before_blocks = self._read_blocks(blocks)
+            before = decode_peq_band(self.firmware, index, band, before_blocks)
         except InterruptedError:
             raise
         except (DspError, OSError) as exc:
@@ -1212,8 +1220,16 @@ class DspSession:
             raise DspError("reconnect_required", CHANNELS[index]) from exc
         if before != baseline:
             return "stale", before
+        links = tuple(read_word(address, before_blocks) for address in link_addresses)
+        if not is_independent_link_target(links, index):
+            raise DspError("peq_linked", CHANNELS[index])
         self._write_and_refresh(index, 0x33, target.write_args(band), blocks)
         actual = decode_peq_band(self.firmware, index, band, self._blocks)
+        expected = expected_peq_blocks(self.firmware, index, band, actual or target, before_blocks)
+        if (actual is None or any(self._blocks[key] != record for key, record in expected.items()) or
+                tuple(read_word(address, self._blocks) for address in link_addresses) != links):
+            self._needs_reconnect = True
+            raise DspError("peq_unverified", CHANNELS[index])
         return ("verified" if actual == target else "mismatch"), actual
 
     def _set_compact_peq(self, index: int, band: int, target: PeqBand, baseline: PeqBand):
@@ -1246,7 +1262,9 @@ class DspSession:
             raise DspError("peq_unverified", CHANNELS[index])
         return "verified", decode_peq_band(firmware, index, band, self._blocks)
 
-    def _apply_compact_scalar(self, index: int, command: int, raw: int) -> bool:
+    def _apply_compact_scalar(
+        self, index: int, command: int, raw: int, reviewed: Settings | None,
+    ) -> bool:
         if index not in meter_channel_indices(self.firmware):
             raise DspError("invalid_channel")
         field = {0x34: "gain_db", 0x35: "muted", 0x38: "delay_ms"}[command]
@@ -1270,7 +1288,8 @@ class DspSession:
             self._needs_reconnect = True
             raise DspError("reconnect_required", CHANNELS[index]) from exc
         before = _read_field(address, size, self._blocks)
-        if before is None or before != baseline:
+        if (before is None or before != baseline
+                or reviewed is not None and getattr(self.settings[index], field) != getattr(reviewed, field)):
             raise DspError("scalar_changed", CHANNELS[index])
         links = tuple(read_word(link, self._blocks) for link in link_addresses)
         if not is_independent_link_target(links, index):
@@ -1308,8 +1327,8 @@ class DspSession:
             address = profile.gain_addresses[index] + offset
         block, offset = divmod(address, BLOCK_SIZE)
         args = tuple(raw.to_bytes(1 if command in (0x35, 0x36) else 2, "little"))
-        if self.fir_usb_channel_edits:
-            blocks = tuple(dict.fromkeys((block, *FIR_LINK_LAYOUT.mask_blocks)))
+        blocks = tuple(dict.fromkeys((block, *FIR_LINK_LAYOUT.mask_blocks))) if self.fir_usb_channel_edits else (block,)
+        if self.fir_usb_channel_edits or reviewed is not None:
             try:
                 self._refresh_blocks(blocks)
             except InterruptedError:
@@ -1317,12 +1336,13 @@ class DspSession:
             except (DspError, OSError) as exc:
                 self._needs_reconnect = True
                 raise DspError("reconnect_required", CHANNELS[index]) from exc
-            groups = FIR_LINK_LAYOUT.groups(FIR_LINK_LAYOUT.masks(self._blocks))
-            if None in groups or groups[index].members != (index,):
-                raise DspError("scalar_linked", CHANNELS[index])
             if getattr(self.settings[index], field) != baseline:
                 raise DspError("scalar_changed", CHANNELS[index])
 
+        if self.fir_usb_channel_edits:
+            groups = FIR_LINK_LAYOUT.groups(FIR_LINK_LAYOUT.masks(self._blocks))
+            if None in groups or groups[index].members != (index,):
+                raise DspError("scalar_linked", CHANNELS[index])
             expected = {key: self._blocks[key] for key in blocks}
             target = bytearray(expected[block])
             if command == 0x35:
@@ -1378,8 +1398,8 @@ class DspSession:
         *, selector: int | None = None,
     ) -> None:
         link_addresses = ()
-        if self.usb_processing_edits and command in (0x30, 0x33, 0x3E, 0x3F):
-            # Scalars, crossovers and FIR modes verify the banks along with their own settings.
+        if self.usb_processing_edits and command in (0x30, 0x3E, 0x3F):
+            # PEQ, scalars, crossovers and FIR modes include link checks in their own readback.
             link_addresses = channel_link_addresses(self.firmware, index)
             link_blocks = tuple(dict.fromkeys(address // BLOCK_SIZE for address in link_addresses))
             try:
@@ -1390,9 +1410,8 @@ class DspSession:
                 self._needs_reconnect = True
                 raise DspError("reconnect_required", CHANNELS[index]) from exc
             links = tuple(read_word(address, snapshot) for address in link_addresses)
-            family = {0x30: "dynamics", 0x33: "peq", 0x3E: "dynamics", 0x3F: "dynamics"}.get(command, "scalar")
             if not is_independent_link_target(links, index):
-                raise DspError(family + "_linked", CHANNELS[index])
+                raise DspError("dynamics_linked", CHANNELS[index])
             blocks = tuple(dict.fromkeys((*blocks, *link_blocks)))
 
         self._prepare_write()
@@ -1414,4 +1433,4 @@ class DspSession:
             raise DspError("readback_failed", CHANNELS[index]) from exc
         if link_addresses and tuple(read_word(address, self._blocks) for address in link_addresses) != links:
             self._needs_reconnect = True
-            raise DspError(family + "_unverified", CHANNELS[index])
+            raise DspError("dynamics_unverified", CHANNELS[index])

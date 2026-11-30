@@ -505,10 +505,15 @@ class BrowserHost:
                 readback={"id": c, data.SCALARS[op]: row[data.SCALARS[op]]},
             )
         if op in ("test-tone-source", "test-tone-sine"):
-            self._baseline("test-tone", body)
-            tone = (
-                s.set_test_tone(data.SOURCES.index(v)) if op.endswith("source") else s.set_test_tone(3, whole_number(v))
-            )
+            reviewed = self._baseline("test-tone", body)
+            source = data.SOURCES.index(v) if op.endswith("source") else 3
+            selector = None if op.endswith("source") else whole_number(v)
+            try:
+                tone = s.set_test_tone(source, selector, reviewed=reviewed)
+            except DspError as exc:
+                if exc.code == "test_tone_changed":
+                    self.snapshots.pop("test-tone", None)
+                raise
             current = self._record("test-tone", tone, data.tone_row(self.firmware, tone))
             return dict(
                 ok=True, outcome="verified", readback=current, settings_version=current["settings_version"]

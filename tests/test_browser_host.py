@@ -6,7 +6,7 @@ from struct import pack
 
 from dsp408_controller.browser_host import BrowserHost, HostError
 from dsp408_controller.link_groups import LinkEditStore
-from dsp408_controller.protocol import MINI_FIRMWARE
+from dsp408_controller.protocol import DspError, MINI_FIRMWARE
 from tests.test_session import LoopbackDsp
 
 
@@ -111,6 +111,24 @@ class BrowserHostTests(unittest.TestCase):
                 self.host.write("mute", dict(channel="InC", value="on", settings_version="1"))
             self.host.disconnect()
 
+    def test_full_size_lan_peq_capabilities_follow_the_current_link_bank(self):
+        from tests.test_session import set_unlinked_classic_crossovers, set_unlinked_fir_crossovers
+
+        for firmware, initialize, owner, follower in (
+            ("FIR408 V0113P", set_unlinked_fir_crossovers, 152, 290),
+            ("DSP408 V0104", set_unlinked_classic_crossovers, 154, 294),
+        ):
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
+                initialize(peer.dsp)
+                self.connect_peer(peer)
+                self.assertIn("InB", self.host.read("capabilities", {})["write_channels"]["--set-peq"])
+                peer.dsp.config_overrides.update({owner: pack("<H", 3), follower: bytes(2)})
+                targets = self.host.read("capabilities", {})["write_channels"]["--set-peq"]
+                self.assertNotIn("InA", targets)
+                self.assertNotIn("InB", targets)
+                self.assertIn("InC", targets)
+                self.host.disconnect()
+
     def test_compact_capabilities_follow_live_bank_membership_and_dissolution(self):
         from contextlib import ExitStack
         from struct import pack
@@ -190,6 +208,48 @@ class BrowserHostTests(unittest.TestCase):
                     with self.assertRaisesRegex(HostError, "Expected a number"):
                         self.host.write(op, dict(channel="InA", settings_version=version, **args))
                     self.assertEqual(peer.dsp.requests[start:], [])
+
+    def test_reviewed_lan_scalar_detects_an_external_change_before_writing(self):
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            self.connect_peer(peer)
+            for op, channel, target, address, replacement in (
+                ("gain", "Out8", "-3", 1424, b"\xc8\x00"),
+                ("mute", "Out8", "off", 1434, b"\x00"),
+                ("phase", "InA", "normal", 148, b"\x01\x00"),
+                ("delay", "InA", "1", 150, b"\xc0\x00"),
+            ):
+                with self.subTest(op=op):
+                    version = self.host.read("channel-status", {})["settings_version"]
+                    body = dict(channel=channel, value=target, settings_version=version)
+                    peer.dsp.config_overrides[address] = replacement
+                    with self.assertRaisesRegex(DspError, "scalar_changed"):
+                        self.host.write(op, body)
+                    with self.assertRaises(HostError) as expired:
+                        self.host.write(op, body)
+                    self.assertEqual(expired.exception.status, 409)
+            self.assertFalse(peer.dsp.received_write)
+            self.host.disconnect()
+
+    def test_reviewed_test_tone_detects_an_external_change_before_writing(self):
+        from tests.test_tone import tone_fixture
+
+        for firmware, block, address in (("DSP408 V0104", 28, 1436), ("DSP204 V0104", 14, 712)):
+            with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
+                tone_fixture(peer, block, address)
+                self.connect_peer(peer)
+                for op, value in (("test-tone-sine", "2"), ("test-tone-source", "sine")):
+                    peer.dsp.config_overrides[address] = pack("<HH", 0, 17)
+                    version = self.host.read("test-tone", {})["settings_version"]
+                    peer.dsp.config_overrides[address] = pack("<HH", 3, 30)
+                    with self.assertRaisesRegex(DspError, "test_tone_changed"):
+                        self.host.write(op, dict(value=value, settings_version=version))
+                    self.assertEqual(self.host.session.test_tone.sine_selector, 30)
+                    peer.dsp.config_overrides[address] = pack("<HH", 0, 17)
+                    with self.assertRaises(HostError) as expired:
+                        self.host.write(op, dict(value=value, settings_version=version))
+                    self.assertEqual(expired.exception.status, 409)
+                    self.assertFalse(any(command == 0x39 for command, _ in peer.dsp.requests))
+                self.host.disconnect()
 
     def test_invalid_json_db_inputs_do_not_send_a_write(self):
         with LoopbackDsp("FIR408 V0113P") as peer:

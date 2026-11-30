@@ -3,8 +3,10 @@ from struct import pack
 from unittest.mock import patch
 
 from dsp408_controller.browser_host import BrowserHost, HostError
+from dsp408_controller.equalizer import PeqValues
 from dsp408_controller.links import HidLink
 from dsp408_controller.protocol import CLASSIC_FIRMWARE, FIR_FIRMWARE, DspError, channel_link_addresses
+from dsp408_controller.session import DspSession
 from tests.test_link_group_edits import emulated_hid
 from tests.test_session import SimulatedDsp, set_classic_link_bank
 
@@ -25,6 +27,27 @@ def independent_dsp(firmware):
 
 
 class UsbProcessingTests(unittest.TestCase):
+    def test_peq_hid_rejects_unexpected_changes_to_a_neighboring_band_after_ack(self):
+        for firmware, previous_band_end in ((FIR_FIRMWARE, 1407), (CLASSIC_FIRMWARE, 1375)):
+            dsp = independent_dsp(firmware)
+            with self.subTest(firmware=firmware), emulated_hid(dsp) as usb:
+                session = DspSession(usb)
+                before = session.read_peq(11)[8]
+                values = PeqValues(1000, 1, 3, "peak", True)
+                respond = dsp.respond
+
+                def corrupt(request):
+                    result = respond(request)
+                    if request[3] == 0x33:
+                        dsp.config_overrides[previous_band_end] = b"\x7f"
+                    return result
+
+                with patch.object(dsp, "respond", side_effect=corrupt), self.assertRaisesRegex(DspError, "peq_unverified"):
+                    session.set_peq(11, 8, values, before)
+                with self.assertRaisesRegex(DspError, "reconnect_required"):
+                    session.set_peq(11, 8, values, before)
+                self.assertEqual(sum(cmd == 0x33 for cmd, _ in dsp.requests), 1)
+
     def test_fir_scalar_rejects_an_external_change_and_expires_the_reviewed_revision(self):
         for op, channel, field, target, address, replacement, expected in (
             ("gain", "Out8", "gain_db", "-3", 1424, b"\xc8\x00", -8.0),

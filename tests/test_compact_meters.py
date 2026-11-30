@@ -225,6 +225,18 @@ class CompactScalarTests(unittest.TestCase):
                     session.set_mute(5, True)
                 self.assertFalse(peer.dsp.received_write)
 
+    def test_reviewed_value_survives_intervening_scalar_readback(self):
+        with LoopbackDsp("DSP206 V0104") as peer:
+            set_unlinked_crossovers(peer.dsp, 6)
+            peer.dsp.config_overrides[388] = pack("<3H", 280, 0, 96)
+            with TcpLink.open(*peer.server_address) as link:
+                session = DspSession(link)
+                reviewed = session.settings[4]
+                self.assertTrue(session.set_gain(4, -6))
+                with self.assertRaisesRegex(DspError, "scalar_changed"):
+                    session.set_gain(4, -3, reviewed=reviewed)
+                self.assertEqual([r for r in peer.dsp.requests if r[0] == 0x34], [(0x34, (2, 220, 0))])
+
     def test_corrupt_full_mute_word_requires_reconnection(self):
         with LoopbackDsp("DSP204 V0104", write_result="compact-mute-mismatch") as peer:
             set_unlinked_crossovers(peer.dsp, 4)
