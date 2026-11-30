@@ -1,5 +1,5 @@
 {
-  "revision": "8ec0781a760ebc90abc1a354989e97fe03dedff1",
+  "revision": "1056be52ae7783d777cc80514b65e2c31bedfb99",
   "sha256": {
     "app.js": "e87f1f317bacc00f745fe7cd4c663eae1323425d210ce45462dde71a78a313c9",
     "assistant-chat.js": "7eaa74b39d700ea26c3f3b65fbb71e808bd1c79fcfafd5fa10ea1c56d0547865",
@@ -10,7 +10,7 @@
     "control-icons.css": "caff52cb139d2b7261d757f3072735f88bf8819a859ad1d7b009eaf49d8a78ad",
     "control-icons.svg": "9b15f489ccb7ba2cfb21906763bc394176b8100b60b20c5fff427f8d591e877d",
     "db-steps.js": "9e4c94a76bddf514e92e66c420213ec2a3ecc4e42a60568413864042c30bef07",
-    "device-overview.js": "9e5ee4d87261cf92cf86d2aa8d292d7d1bf1e6db5920182d9958fcf35c6ed529",
+    "device-overview.js": "57e27839f7e587e82494e72b04c6bbf9d2b11e6552c0347280c9113b53bcb6cf",
     "eq-inline.css": "14e261b66a7f67a8df4ed60a66e92700c7ca352958fdb921ecaa8711a0fe9d80",
     "filter-frequency.js": "4185ec2576e894ae504a350c5d20bfaf2ee0a624f7b469d74156ed077a1997a8",
     "fir-design.js": "1918d98a18025f0e235f0ab16fb11705322e8aad0694cfb5f2dc45221f6fae57",
