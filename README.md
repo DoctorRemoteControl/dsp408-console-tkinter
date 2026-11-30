@@ -5,6 +5,10 @@ connects directly to the processor over Ethernet or Linux USB HID and serves
 the English and German screens on a private loopback port. The installed wheel
 includes the console and works offline. [Electron edition for Windows x64](https://github.com/DoctorRemoteControl/dsp408-console-electron)
 
+## Optional chat and MCP
+
+Open **Chat & MCP** on the connected console to pair an assistant running on the operator’s computer. It can read the device and prepare a crossover change for local review. Start the companion with `python3 assistant/service.py` in the shared UI checkout corresponding to this console’s pinned revision. The same checkout includes the MCP stdio entry point and Windows instructions in `docs/assistant.md`. [Shared UI and assistant setup](https://github.com/DoctorRemoteControl/dsp408-console-ui)
+
 ## Start on Linux
 
 Use Python 3.11 or later and a modern browser. Clone the repository or use

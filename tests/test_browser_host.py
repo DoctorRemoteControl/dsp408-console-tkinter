@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from struct import pack
 
 from dsp408_controller.browser_host import BrowserHost, HostError
 from dsp408_controller.link_groups import LinkEditStore
@@ -71,6 +72,28 @@ class BrowserHostTests(unittest.TestCase):
             actual = self.host.read("channel-status", {})["channels"][-1]
             self.assertEqual(actual["gain_db"], -24.5)
             self.assertEqual(len(self.host.read("peq-json", {"channel": "Out8"})["bands"]), 9)
+            self.host.disconnect()
+
+    def test_crossover_read_observes_external_edits_and_invalidates_the_reviewed_revision(self):
+        from tests.test_session import set_unlinked_classic_crossovers
+
+        with LoopbackDsp("DSP408 V0104") as peer:
+            set_unlinked_classic_crossovers(peer.dsp)
+            # The Out2 pair spans two configuration blocks.
+            peer.dsp.config_overrides[698] = pack("<HHBB", 100, 214, 0, 13)
+            address, port = peer.server_address
+            self.host.connect(dict(transport="tcp", address=address, port=port))
+            first = self.host.read("crossovers-json", {})
+            self.assertEqual(first["outputs"][1]["hp"]["frequency_raw"], 100)
+            peer.dsp.config_overrides[698] = pack("<HHBB", 170, 214, 10, 13)
+            second = self.host.read("crossovers-json", {})
+            self.assertEqual(second["outputs"][1]["hp"]["frequency_hz"], 1000)
+            self.assertEqual(second["outputs"][1]["hp"]["mode"], "lr24")
+            self.assertNotEqual(second["settings_version"], first["settings_version"])
+            with self.assertRaises(HostError):
+                self.host.write("crossover", dict(channel="Out2", value="hp", arg1="500", arg2="bw24",
+                                                  settings_version=first["settings_version"]))
+            self.assertFalse(peer.dsp.received_write)
             self.host.disconnect()
 
     def test_compact_topology_physical_ids_and_usb_permissions(self):
@@ -254,6 +277,12 @@ class BrowserHostTests(unittest.TestCase):
                     self.assertEqual(cap["--set-mute"], [])
                     self.assertFalse(dsp.received_write)
                 else:
+                    previous = self.host.read("crossovers-json", {})
+                    dsp.config_overrides[1344] = pack("<HHBBBB", 170, 214, 1, 13, 36, 37)
+                    updated = self.host.read("crossovers-json", {})
+                    self.assertNotEqual(previous["settings_version"], updated["settings_version"])
+                    self.assertEqual(updated["outputs"][7]["hp"]["frequency_hz"], 1000)
+                    self.assertIs(updated["outputs"][7]["lp"]["writable"], False)
                     self.assertIn("Out8", cap["--set-gain"])
                     self.assertNotIn("--set-name", cap)
                     self.assertNotIn("presets-json", self.host.describe()["reads"])

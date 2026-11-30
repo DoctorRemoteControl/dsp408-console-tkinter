@@ -347,11 +347,11 @@ class BrowserHost:
             return self._record(op, states, dict(outputs=rows))
         if op == "crossovers-json":
             ids = self._features()[2][op]
-            pairs = (
-                {c: mini.crossovers[i] for i, c in enumerate(outputs)}
-                if mini
-                else {c: s.crossovers[CHANNELS.index(c)] for c in ids}
-            )
+            if mini:
+                pairs = dict(zip(outputs, mini.crossovers, strict=True))
+            else:
+                crossovers = s.read_crossovers()
+                pairs = {c: crossovers[CHANNELS.index(c)] for c in ids}
             links = self._links(mini.links if mini else s.read_link_groups())
             result = {
                 bank: [data.crossover_row(c, pairs[c]) for c in ids if c in channels]

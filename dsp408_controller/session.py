@@ -165,6 +165,10 @@ class DspSession:
             for index in range(len(CHANNELS))
         )
 
+    def read_crossovers(self) -> tuple[CrossoverPair | None, ...]:
+        self._blocks.update(self._read_blocks(crossover_blocks(self.firmware)))
+        return self.crossovers
+
     def read_link_groups(self) -> tuple[LinkGroup | None, ...]:
         if self.firmware not in CHANNEL_LINK_FIRMWARES:
             raise DspError("read_only")
