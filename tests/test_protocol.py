@@ -1,5 +1,6 @@
 import struct
 import unittest
+from math import nextafter
 
 from dsp408_controller.protocol import (
     DspError,
@@ -8,6 +9,7 @@ from dsp408_controller.protocol import (
     decode_channel_names,
     decode_meters,
     decode_settings,
+    delay_word,
     encode_frame,
     gain_from_word,
     gain_word,
@@ -17,6 +19,13 @@ from dsp408_controller.protocol import (
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_delay_preserves_readback_and_truncates_the_immediately_lower_float(self):
+        self.assertEqual(delay_word(0), 0)
+        for raw in range(1, 65281):
+            readback = raw / 96
+            self.assertEqual(delay_word(readback), raw)
+            self.assertEqual(delay_word(nextafter(readback, 0)), raw - 1)
+
     def test_frame_reassembles_split_header_and_rejects_bad_checksum(self):
         meter = bytes.fromhex("100201000140100341")
         self.assertEqual(encode_frame(b"\x01\x00\x01\x40"), meter)
@@ -74,10 +83,32 @@ class ProtocolTests(unittest.TestCase):
         fir[7:10] = b"\x00\xff\x00"
         fir_meters = decode_meters("FIR408 V0113P", fir)
         self.assertAlmostEqual(fir_meters[0].level_db, 36.77, places=2)
-        self.assertTrue(fir_meters[0].clip)
+        self.assertFalse(fir_meters[0].clip)
         self.assertEqual(fir_meters[1].level_db, -60)
         self.assertFalse(fir_meters[1].clip)
-        self.assertIsNone(fir_meters[2].clip)
+        self.assertFalse(fir_meters[2].clip)
+
+    def test_fir_meter_clip_uses_each_firmwares_valid_samples_and_evidence_bounds(self):
+        for firmware in ("FIR408 V0113P", "FIR408 V0115P"):
+            measured = firmware == "FIR408 V0113P"
+            bounds = (
+                [(0x3F34F1, 0x3F35A0), (0x3F34F1, 0x3F3643)] + [(0x3F3431, 0x3F35A0)] * 2
+                + [(0x3FAFE8, 0x3FBB94)] * 6 + [(0x3FB04E, 0x3FBC67), (0x3FB054, 0x3FBC92)]
+            ) if measured else [(0x3F353A, 0x3F353C)] * 4 + [(0x3FB4CD, 0x3FB4CF)] * 8
+            payload = bytearray.fromhex("01 00 2B 40") + bytes(42)
+            for channel, (off, on) in enumerate(bounds):
+                with self.subTest(firmware=firmware, channel=channel):
+                    offset = 4 + channel * 3
+                    for packed, expected in ((off, False), (off + 1, None), (on - 1, None), (on, True)):
+                        struct.pack_into("<HB", payload, offset, packed >> 8, packed & 255)
+                        self.assertEqual(decode_meters(firmware, payload)[channel].clip, expected)
+                    for invalid in ("00 80 00", "80 BF 00", "80 7F 00", "C0 7F 00"):
+                        payload[offset:offset + 3] = bytes.fromhex(invalid)
+                        sample = decode_meters(firmware, payload)[channel]
+                        self.assertEqual((sample.level_db, sample.clip), (None, None))
+                    payload[offset:offset + 3] = bytes.fromhex("ED FF 21")
+                    sample = decode_meters(firmware, payload)[channel]
+                    self.assertEqual((sample.level_db, sample.clip), (-60 if measured else -140, False))
 
     def test_v0104_clip_uses_packed_float_boundaries_for_inputs_and_outputs(self):
         payload = bytearray.fromhex(

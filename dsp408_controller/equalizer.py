@@ -1,7 +1,7 @@
 """Parametric EQ records and selectors shared by the supported DSP profiles."""
 
 from dataclasses import dataclass
-from math import log
+from math import floor, log
 from struct import pack, unpack
 
 from .protocol import (
@@ -15,6 +15,11 @@ MIN_Q = 0.4
 MAX_Q = 128
 Q_STEP = 1.0596
 MAX_Q_SELECTOR = 100
+
+
+def nominal_peq_q(raw: int) -> float:
+    scale = 100 if raw <= 20 else 10 if raw <= 61 else 1
+    return floor(2 ** ((raw - 16) / 12) * scale + 0.5) / scale
 
 
 @dataclass(frozen=True)
@@ -45,7 +50,7 @@ class PeqBand:
 
     @property
     def q(self) -> float:
-        return max(MIN_Q, MAX_Q / Q_STEP ** (MAX_Q_SELECTOR - self.q_raw))
+        return nominal_peq_q(self.q_raw)
 
     @property
     def filter_type(self) -> str:

@@ -248,8 +248,9 @@ to set its frequency, Q, gain, filter type and bypass. The app rereads the
 band before saving so an external change can be reviewed. It then checks the
 complete band record and its bypass bit after the DSP acknowledges the write.
 PEQ gain is stored in tenths of a dB. The editor truncates the signed input toward zero,
-so −3.19 dB writes −3.1 dB. The displayed Q comes from a formula. Editing
-other fields preserves the original selector when the displayed Q stays the same.
+so −3.19 dB writes −3.1 dB. The console shows the original editor's 101 Q labels.
+For example, selector 38 displays as 3.6. Entering that value on another band
+selects the same position.
 
 Open **Common → Matrix** to see the physical inputs feeding each output and
 their crosspoint gains. On LAN, select an output to apply its complete
@@ -309,6 +310,12 @@ DSP408 V0104 meters use the firmware's CLIP thresholds. A sample at the shared
 boundary displays `CLIP?`. `LIM` follows the panel indicator using the
 compressor and limiter activity and the stored ratio and threshold. `LIM?`
 marks an unavailable setting needed to interpret an active event.
+
+FIR408 V0113P reports CLIP for all twelve channels using the last sample
+observed with the front-panel LED off and the first observed with it on.
+Samples between those bounds have an unknown CLIP state. FIR408 V0115P
+uses its own firmware thresholds. Its three-byte meter samples omit the
+lowest byte and leave one ambiguous value at each transition.
 
 During live LAN metering, a delayed reply temporarily clears the live values.
 The app waits briefly for the outstanding reply, retires it, and requests

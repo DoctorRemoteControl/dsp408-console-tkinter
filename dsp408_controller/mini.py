@@ -1,10 +1,10 @@
 """Read-only USB configuration of the 4x4 Mini and Mini Pro V010."""
 
 from dataclasses import dataclass
-from math import floor
 from struct import unpack_from
 
 from .compressors import CompressorState
+from .equalizer import nominal_peq_q
 from .gates import GATE_RECORD, GateState
 from .presets import PresetSlot
 from .protocol import CROSSOVER_MODES, LinkGroup, Settings, decode_link_bank, gain_from_word
@@ -59,10 +59,7 @@ class MiniPeqBand:
 
     @property
     def q(self) -> float | None:
-        if self.q_raw > 100:
-            return None
-        scale = 100 if self.q_raw <= 20 else 10 if self.q_raw <= 61 else 1
-        return floor(2 ** ((self.q_raw - 16) / 12) * scale + 0.5) / scale
+        return nominal_peq_q(self.q_raw) if self.q_raw <= 100 else None
 
     @property
     def filter_type(self) -> str | None:

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
-from math import isfinite, log, log10
+from math import log, log10
 from struct import unpack
 from typing import Literal
 
@@ -39,6 +39,13 @@ COMPACT_OUTPUT_DYNAMICS_SIZE = 18
 CLASSIC_LIMITER_BYPASS_THRESHOLD = 220
 CLASSIC_INPUT_CLIP_WORD = 0x3F353B00
 CLASSIC_OUTPUT_CLIP_WORD = 0x3FB4CE00
+# Last observed OFF and first observed ON sample for each V0113P front-panel CLIP LED.
+FIR_V0113P_CLIP_BOUNDS = (
+    ((0x3F34F100, 0x3F35A000), (0x3F34F100, 0x3F364300))
+    + ((0x3F343100, 0x3F35A000),) * 2
+    + ((0x3FAFE800, 0x3FBB9400),) * 6
+    + ((0x3FB04E00, 0x3FBC6700), (0x3FB05400, 0x3FBC9200))
+)
 FirMode = Literal["iir", "fir"]
 FIR_MODES: tuple[FirMode, FirMode] = ("iir", "fir")
 CROSSOVER_Q_MAX = 36
@@ -455,7 +462,9 @@ def frequency_hz(raw: int) -> float:
 def delay_word(ms: float) -> int:
     if type(ms) not in (int, float) or not 0 <= ms <= DELAY_RAW_MAX / DELAY_STEPS_PER_MS:
         raise DspError("invalid_delay")
-    return int(ms * DELAY_STEPS_PER_MS)
+    raw = int(ms * DELAY_STEPS_PER_MS)
+    # Binary64 multiplication can round up before truncation. Keep exact device readbacks.
+    return raw - 1 if ms < raw / DELAY_STEPS_PER_MS else raw
 
 
 def gain_word(value: float) -> int:
@@ -575,7 +584,6 @@ def decode_meters(
     firmware: str, data: bytes, blocks: dict[int, bytes] | None = None,
 ) -> tuple[Meter, ...]:
     classic = uses_classic_meters(firmware)
-    float_meter = classic or firmware == FIR_LINK_READ_ONLY_FIRMWARE
     meter_profile = CLASSIC_PROFILE if classic else PROFILES[firmware]
     if not is_reply(data, 0x40) or len(data) != meter_profile.meter_size:
         raise DspError("invalid_meter")
@@ -584,24 +592,25 @@ def decode_meters(
     for index in meter_channel_indices(firmware):
         offset = 4 + index * 3
         low, high, fraction = data[offset:offset + 3]
-        clip = None
-        if float_meter:
-            # The editor restores 0xBBAACC00 from the three transmitted bytes.
-            packed = bytes((high, low, fraction, 0))
+        raw = low | (high << 8)
+        # The editor restores 0xBBAACC00 from the three transmitted bytes.
+        packed = bytes((high, low, fraction, 0))
+        packed_word = int.from_bytes(packed, "big")
+        level = clip = None
+        if not classic and high == 0xFF:
+            level, clip = (-60.0 if firmware == FIR_FIRMWARE else -140.0), False
+        elif firmware == FIR_FIRMWARE:
+            if packed_word < 0x7F800000:
+                level = max(-60.0, (raw + fraction / 256 - 15397.5257354183) / 21.1860578791)
+                off, on = FIR_V0113P_CLIP_BOUNDS[index]
+                if packed_word <= off or packed_word >= on:
+                    clip = packed_word >= on
+        elif packed_word < 0x7F800000 or (classic and packed_word == 0x80000000):
             amplitude, = unpack(">f", packed)
-            level = None
-            if isfinite(amplitude) and amplitude >= 0:
-                level = 20 * log10(amplitude or 1e-7)
-                packed_word = int.from_bytes(packed, "big")
-                clip_word = CLASSIC_INPUT_CLIP_WORD if index < FIRST_OUTPUT else CLASSIC_OUTPUT_CLIP_WORD
-                if classic and packed_word != clip_word:
-                    clip = amplitude > 0 and packed_word > clip_word
-        else:
-            raw = low | (high << 8)
-            silent = high == 0xFF
-            level = -60.0 if silent else max(-60.0, (raw + fraction / 256 - 15397.5257354183) / 21.1860578791)
-            if index < 2:
-                clip = not silent and raw >= 0x3F30
+            level = 20 * log10(amplitude or 1e-7)
+            clip_word = CLASSIC_INPUT_CLIP_WORD if index < FIRST_OUTPUT else CLASSIC_OUTPUT_CLIP_WORD
+            if packed_word != clip_word:
+                clip = amplitude > 0 and packed_word > clip_word
         limiter = compressor = panel_limit = None
         if index >= FIRST_OUTPUT:
             mask = 1 << (index - FIRST_OUTPUT)

@@ -10,15 +10,21 @@ from tests.test_session import LoopbackDsp, SimulatedUsb
 
 
 class PeqTests(unittest.TestCase):
-    def test_q_display_model_preserves_raw_selectors_at_two_decimal_places(self):
-        for selector in range(101):
-            with self.subTest(selector=selector):
-                band = PeqBand(120, 170, selector, 0, False)
-                expected = max(0.4, 128 / 1.0596 ** (100 - selector))
-                self.assertAlmostEqual(band.q, expected)
-                for q in (band.q, float(f"{band.q:.2f}")):
-                    values = PeqValues(band.frequency_hz, 1, q, "peak", False)
-                    self.assertEqual(encode_peq_band(values, band).q_raw, selector)
+    def test_nominal_q_labels_round_trip_when_copied_to_another_band(self):
+        labels = (
+            .4, .42, .45, .47, .5, .53, .56, .59, .63, .67, .71, .75, .79, .84, .89, .94, 1, 1.06, 1.12, 1.19, 1.26,
+            1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2, 2.1, 2.2, 2.4, 2.5, 2.7, 2.8, 3, 3.2, 3.4, 3.6, 3.8, 4, 4.2, 4.5,
+            4.8, 5, 5.3, 5.7, 6, 6.3, 6.7, 7.1, 7.6, 8, 8.5, 9, 9.5, 10.1, 10.7, 11.3, 12, 12.7, 13.5,
+            14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 29, 30, 32, 34, 36, 38, 40, 43, 45, 48, 51, 54, 57,
+            60, 64, 68, 72, 76, 81, 85, 91, 96, 102, 108, 114, 121, 128,
+        )
+        for raw, label in enumerate(labels):
+            with self.subTest(raw=raw):
+                band = PeqBand(120, 170, raw, 0, False)
+                self.assertEqual(band.q, label)
+                target = PeqValues(1000, 0, band.q, "peak", False)
+                other = PeqBand(120, 170, (raw + 1) % 101, 0, False)
+                self.assertEqual(encode_peq_band(target, other).q_raw, raw)
 
     def test_eq_frequency_and_q_follow_c50_editor_thresholds(self):
         before = PeqBand(120, 170, 35, 0, False)
@@ -143,7 +149,7 @@ class CompactPeqTests(unittest.TestCase):
                     self.assertEqual(len(session.read_peq(1)), 8)
                     self.assertEqual((bands[5].q_raw, bands[5].filter_type, bands[5].bypassed, bands[5].global_bypassed),
                                      (35, "lp6", False, True))
-                    self.assertAlmostEqual(bands[5].q, 2.97155, places=5)
+                    self.assertEqual(bands[5].q, 3.0)
                     status, actual = session.set_peq(last, 5, PeqValues(1000, -2, 3, "hp6", True), bands[5])
                     self.assertEqual(status, "verified")
                     self.assertTrue(actual.bypassed and actual.global_bypassed)
