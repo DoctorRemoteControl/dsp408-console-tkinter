@@ -51,7 +51,7 @@ Use one active controller session per DSP.
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux. The meter
 view shows four inputs and four outputs. Open **Device settings → Mini
 settings** for reports, **Presets** for the preset directory and
-**Channels → Channel links** for link groups. To try preset recall and store
+**Channel settings → Channel links** for link groups. To try preset recall and store
 offline, disconnect and select **Simulator** under **Device connection**.
 [Mini USB settings](#mini-and-mini-pro-over-usb) · [Mini preset simulation](#mini-preset-simulation)
 
@@ -69,8 +69,7 @@ offline, disconnect and select **Simulator** under **Device connection**.
 ### DSP408 V0104P
 
 **Crossovers** shows the stored high-pass and low-pass filters for InA–InD
-and Out1–Out8. **Channels → Channel links** shows their link groups. In
-**Dynamics**, choose **Gate** for an input or **Compressor** or **Limiter**
+and Out1–Out8. **Channel settings → Channel links** shows their link groups. On the selected channel, choose **Gate** for an input or **Compressor** or **Limiter**
 for an output to read its settings. The
 compressor shows threshold, ratio, attack, release and knee. The limiter
 shows threshold, attack, release and knee with a fixed ratio. The app reads
@@ -88,16 +87,16 @@ stored high-pass and low-pass filters over LAN and USB. Over LAN you can
 edit either pass on an unlinked channel. Each edit checks the stored
 pair and the link settings before the write and verifies them after the
 DSP acknowledges it. Over LAN, the channel table provides gain and mute,
-and **Channels** provides delay. These edits require an unlinked
+and **Channel settings** provides delay. These edits require an unlinked
 channel and verify the stored fields after the DSP acknowledgment.
-Over LAN, **EQ** shows eight bands for each input and nine for
+Over LAN, **PEQ** shows eight bands for each input and nine for
 each output. Edit individual bands on unlinked channels. The editor
 shows the channel-wide bypass state alongside individual band bypass.
 PEQ gain is truncated toward zero in 0.1 dB steps.
 The LAN routing matrix shows InA and InB and the detected model's physical
 outputs. Route and crosspoint gain changes affect the selected output,
 including when that output is linked.
-Over LAN, **Dynamics** offers **Gate** for InA and InB and
+Over LAN, the selected channel offers **Gate** for InA and InB and
 **Compressor** and **Limiter** for each physical output. Threshold
 uses 0.5 dB steps. Each edit requires an unlinked target and checks the full
 gate record or both output dynamics records and their bank's link words
@@ -156,10 +155,10 @@ bytes and resets the test source, sine selector and output EQ bypass.
 
 ## Device controls
 
-**Overview** shows levels, gain and mute. **Routing** shows the channel matrix.
-Use **Channels** for names, gain, mute, polarity, delay and channel links.
-**EQ**, **Crossovers** and **Dynamics** share the channel selector. **Presets**
-opens the preset directory, as does the active preset name in the header.
+**Common** opens Gain, Gate, Compressor, Limiter, Delay, Matrix and GEQ. Gain shows levels, gain and mute.
+Choose a channel under **Inputs** or **Outputs** for its basic settings, links, PEQ, crossovers
+and available dynamics processors. Each bank remembers its last channel and editor.
+The preset button in the header opens the preset directory.
 The **Device settings** gear opens reports, test tone and exports. Available
 controls depend on the firmware and transport.
 
@@ -176,8 +175,7 @@ passes. Three consecutive missing blocks end the attempt. Configuration is
 displayed after a complete pass. A damaged frame or invalid block reply
 ends the attempt and reports the cause.
 
-On DSP408 V0104 or FIR408 V0113P, use the gain slider in **Overview** or
-**Channels** and select **Apply**. The slider displays all 401 device gain
+On DSP408 V0104 or FIR408 V0113P, use the gain slider under **Common → Gain** or in the selected channel’s **Channel settings** and select **Apply**. The slider displays all 401 device gain
 positions in dB, moving in 0.5 dB steps from −60 to −20 dB and in 0.1 dB
 steps up to +12 dB. With the slider focused, the arrow keys move one
 position at a time, for example from −20.5 to −20.0 to −19.9 dB.
@@ -187,14 +185,14 @@ updating the confirmed value. If the readback differs, it displays the actual
 value. An unanswered change or failed readback ends the session, so reconnect
 to check the stored values.
 
-Over LAN, open **Channels** to rename any input or output on both
+Over LAN, open **Channel settings** to rename any input or output on both
 models. Names accept up to eight printable ASCII characters. Clear the
 field and apply to remove a name. The app compares the stored name before
 writing, then reads all eight bytes back after the DSP acknowledgment.
 
 ### Crossovers and link status
 
-Over LAN, open **Channels** to edit delay (0 to 680 ms) and
+Over LAN, open **Channel settings** to edit delay (0 to 680 ms) and
 polarity. Delay input is truncated to the device's 1/96 ms step as in the
 manufacturer's editor. High-pass and low-pass filters can be edited
 independently on DSP408 V0104 inputs and outputs and FIR408 V0113P outputs.
@@ -204,7 +202,7 @@ they match the editor's starting values. If the DSP has changed, the
 editor displays the current values for review. Each crossover write
 verifies both filters from the DSP. DSP408 V0104 and FIR408 V0113P crossover
 edits require an unlinked target and verify that every link setting in its
-bank is identical after the write. **Channels → Channel links** shows link groups for DSP204,
+bank is identical after the write. **Channel settings → Channel links** shows link groups for DSP204,
 DSP206, DSP408 V0104/V0104P and FIR408 V0113P/V0115P over LAN or USB. Over LAN, DSP408 V0104, DSP204 and DSP206 channels and
 FIR408 V0113P outputs show why crossover editing is locked when links are
 present or unconfirmed. **Read channel links** refreshes both banks. If
@@ -219,7 +217,7 @@ indices.
 
 ### Channel link edits
 
-Open **Channels → Channel links** to edit both banks on DSP204, DSP206 and DSP408
+Open **Channel settings → Channel links** to edit both banks on DSP204, DSP206 and DSP408
 V0104/V0104P or FIR408 V0115P over LAN, and on 4x4 Mini and Mini Pro V010
 over USB. Select two or more independent channels in one bank and choose
 **Review link edit**. The lowest physical channel leads the group. The DSP
@@ -239,7 +237,7 @@ Any rows already written remain on the DSP.
 
 ### Equalizer, routing and dynamics
 
-Open **EQ** to load the selected channel's eight input or nine
+Open **PEQ** to load the selected channel's eight input or nine
 output bands. DSP408 V0104 and FIR408 V0113P support checked USB edits on
 independent channels. Select a band
 to set its frequency, Q, gain, filter type and bypass. The app rereads the
@@ -248,7 +246,7 @@ complete band record and its bypass bit after the DSP acknowledges the write.
 Q values are displayed using a formula. Saving other fields preserves the
 DSP's original Q selector when the displayed Q is left unchanged.
 
-Open **Routing** to see the physical inputs feeding each output and
+Open **Common → Matrix** to see the physical inputs feeding each output and
 their crosspoint gains. On LAN, select an output to apply its complete
 input assignment or change the gain of one input (−60 to 0 dB). The DSP408
 V0104 follows the documented editor's truncation. The FIR408 follows the
@@ -311,7 +309,7 @@ while the app waits.
 
 ### FIR408 V0113P signal path and coefficients
 
-On FIR408 V0113P, open **Crossovers** and select **Out1** through **Out8**.
+On FIR408 V0113P, select **Out1** through **Out8** under **Outputs**, then open **Crossovers**.
 Choose **IIR** or **FIR** in **FIR/IIR mode** and select **Apply**.
 In IIR mode you can set the cutoff and slope for the high-pass and
 low-pass filters separately. Select **FIR generator** to inspect its stored
@@ -345,8 +343,8 @@ channel on DSP204, DSP206 and DSP408 V0104/V0104P, and on FIR408 V0113P
 outputs. USB reads the configuration blocks needed for the displayed
 settings and uses the device's physical channel IDs.
 
-For DSP408 V0104 and FIR408 V0113P, choose the physical channel in **EQ**
-to edit its bands. In **Dynamics**, choose the channel and select **Gate**,
+For DSP408 V0104 and FIR408 V0113P, choose the physical channel and open **PEQ**
+to edit its bands. For dynamics, select **Gate**,
 **Compressor** or **Limiter**. Gates apply to inputs and limiters to outputs.
 Choose an input for the FIR408 compressor and an output for the DSP408
 compressor. Change the values and select **Apply**. The host checks the

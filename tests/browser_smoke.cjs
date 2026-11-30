@@ -56,10 +56,18 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
     assert.equal(await strip.locator(".gain-now").textContent(), confirmed);
     assert.equal(await strip.locator(".gain-draft").textContent(), confirmed);
   }
-  assert.deepEqual(await page.locator(".view-tabs [data-view]").evaluateAll(tabs => tabs.map(tab => tab.dataset.view)),
-    ["overview", "routing", "channel", "eq", "crossover", "dynamics", "presets"]);
+  const visibleIds = selector => page.locator(`button:is(${selector}):visible`).evaluateAll(tabs => tabs.map(tab => tab.id));
+  assert.deepEqual(await visibleIds("#nav-common,#nav-inputs,#nav-outputs"), ["nav-common", "nav-inputs", "nav-outputs"]);
+  assert.deepEqual(await visibleIds("#nav-overview,#nav-routing"), ["nav-overview", "nav-routing"]);
+  assert.ok(await page.locator("#open-presets").isVisible());
+  await page.locator("#nav-outputs").click();
+  assert.deepEqual(await page.locator("button[data-channel-tab]:visible").evaluateAll(tabs => tabs.map(tab => tab.dataset.channelTab)),
+    ["Out1", "Out2", "Out3", "Out4", "Out5", "Out6", "Out7", "Out8"]);
+  assert.deepEqual(await visibleIds("#nav-channel,#nav-eq,#nav-crossover"), ["nav-channel", "nav-eq", "nav-crossover"]);
+  assert.deepEqual(await page.locator("#nav-dynamics button[data-processor]:visible").evaluateAll(tabs => tabs.map(tab => tab.dataset.processor)),
+    ["limiter"]);
   await page.locator("#nav-channel").click();
-  await page.locator("#channel-select").selectOption("Out6");
+  await page.locator("button[data-channel-tab=Out6]").click();
   const channelGain = page.locator('#channel-controls form[data-op="gain"]');
   const slider = channelGain.locator(gainRange);
   assert.equal(await slider.inputValue(), "71");
@@ -71,14 +79,15 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   }
   await channelGain.getByRole("button", {name: "Übernehmen"}).click();
   await channelGain.locator('[data-state="success"]').waitFor();
+  await page.locator("#nav-common").click();
   await page.locator("#nav-overview").click();
   assert.equal(await page.locator('.channel[data-channel="Out6"] .gain-now').textContent(), "-19,9 dB");
-  await page.locator("#nav-dynamics").click();
-  for (const [channel, processor, selector, value] of [
-    ["InD", "Kompressor", "#channel-input-compressor", "-18"],
-    ["Out6", "Limiter", "#channel-limiter", "-15"],
+  for (const [bank, channel, processor, selector, value] of [
+    ["inputs", "InD", "Kompressor", "#channel-input-compressor", "-18"],
+    ["outputs", "Out6", "Limiter", "#channel-limiter", "-15"],
   ]) {
-    await page.locator("#channel-select").selectOption(channel);
+    await page.locator("#nav-" + bank).click();
+    await page.locator(`button[data-channel-tab="${channel}"]`).click();
     await page.locator(".processor-tabs").getByRole("button", {name: processor, exact: true}).click();
     const panel = page.locator(selector);
     await panel.getByLabel("Schwelle (dB)", {exact: true}).fill(value);
@@ -93,7 +102,7 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
     assert.equal(observed, Number(value));
   }
   await page.locator("#nav-crossover").click();
-  assert.equal(await page.locator("#channel-select").inputValue(), "Out6");
+  assert.equal(await page.locator("button[data-channel-tab][aria-current=page]").getAttribute("data-channel-tab"), "Out6");
   const output = page.locator("#crossover-editor-Out6");
   const mode = output.getByLabel("FIR/IIR-Modus", {exact: true});
   assert.equal(await mode.inputValue(), "iir");
@@ -190,10 +199,10 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   await form.locator("input").nth(1).fill(firPort);
   await page.locator("#host-connect").click();
   await page.waitForFunction(() => document.querySelectorAll(".channel-led").length === 12);
-  await page.locator("#nav-channel").click();
-  await page.locator("#channel-select").selectOption("Out8");
+  await page.locator("#nav-outputs").click();
+  await page.locator("button[data-channel-tab=Out8]").click();
   await page.locator("#nav-eq").click();
-  assert.equal(await page.locator("#channel-select").inputValue(), "Out8");
+  assert.equal(await page.locator("button[data-channel-tab][aria-current=page]").getAttribute("data-channel-tab"), "Out8");
   const bands = page.locator("#eq-controls .eq-inline .eq-point");
   await bands.first().waitFor();
   assert.equal(await bands.count(), 9);
@@ -224,6 +233,7 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   await compactOut.locator('[data-state="success"]').waitFor({ timeout: 3000 });
   assert.equal(await compactOut.locator(".mute").getAttribute("aria-pressed"), "true");
   for (const operation of ["create", "dissolve"]) {
+    await last.locator("#nav-outputs").click();
     await last.locator("#nav-channel").click();
     const links = last.locator("#channel-controls .control-card").filter({has:last.getByRole("heading", {name:"Channel links", exact:true})});
     await links.getByLabel("Bank").selectOption("outputs");
@@ -233,6 +243,7 @@ test("wheel starts the standard browser, shares one TCP session and releases the
     await links.getByRole("button", {name:"Review link edit"}).click();
     await links.getByRole("button", {name:"Apply or resume saved link edit"}).click();
     await links.getByText("Channel links confirmed by DSP readback.").waitFor();
+    await last.locator("#nav-common").click();
     await last.locator("#nav-overview").click();
     await compactOut.locator(".mute").waitFor({state: operation === "create" ? "hidden" : "visible"});
   }
@@ -245,11 +256,12 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   await mute.click();
   await last.waitForFunction(() => document.querySelector('.channel[data-channel=Out1] .mute')?.getAttribute("aria-pressed") === "true");
   await last.locator("#open-presets").click();
-  await last.locator("#nav-presets[aria-current=page]").waitFor();
+  await last.locator("#open-presets[aria-current=page]").waitFor();
   const panel = last.locator("#presets-panel");
   await panel.getByRole("button", {name:"Read preset list"}).waitFor();
+  await last.locator("#nav-common").click();
   await last.locator("#nav-overview").click();
-  await last.locator("#nav-presets").click();
+  await last.locator("#open-presets").click();
   await panel.getByRole("button", {name:"Read preset list"}).click();
   const slot = last.locator("#mini-preset-slot");
   await slot.selectOption("U02");
