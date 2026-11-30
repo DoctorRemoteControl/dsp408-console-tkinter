@@ -44,10 +44,13 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   await page.locator(".host-fields select").nth(1).selectOption("/dev/hidraw-test");
   await page.locator("#host-connect").click();
   await page.locator('#connection[data-state="online"]').waitFor();
-  for (const [channel, requested, confirmed] of [["InD", "-7.1", "-7,1 dB"], ["Out6", "-24.3", "-24,5 dB"]]) {
+  const gainRange = 'input[type="range"][min="0"][max="400"][step="1"]';
+  for (const [channel, position, confirmed] of [["InD", "209", "-7,1 dB"], ["Out6", "71", "-24,5 dB"]]) {
     const strip = page.locator(`.channel[data-channel="${channel}"]`);
     await strip.locator(".strip-disclosure").click();
-    await strip.getByRole("slider").fill(requested);
+    const slider = strip.locator(gainRange);
+    await slider.fill(position);
+    assert.equal(await slider.getAttribute("aria-valuetext"), confirmed);
     await strip.locator(".gain-form button").click();
     await strip.getByText("Verstärkung bestätigt · " + confirmed, {exact: true}).waitFor();
     assert.equal(await strip.locator(".gain-now").textContent(), confirmed);
@@ -55,6 +58,21 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   }
   assert.deepEqual(await page.locator(".view-tabs [data-view]").evaluateAll(tabs => tabs.map(tab => tab.dataset.view)),
     ["overview", "routing", "channel", "eq", "crossover", "dynamics", "presets"]);
+  await page.locator("#nav-channel").click();
+  await page.locator("#channel-select").selectOption("Out6");
+  const channelGain = page.locator('#channel-controls form[data-op="gain"]');
+  const slider = channelGain.locator(gainRange);
+  assert.equal(await slider.inputValue(), "71");
+  await slider.fill("79");
+  for (const [position, db] of [["80", "-20,0 dB"], ["81", "-19,9 dB"]]) {
+    await slider.press("ArrowRight");
+    assert.equal(await slider.inputValue(), position);
+    assert.equal(await slider.getAttribute("aria-valuetext"), db);
+  }
+  await channelGain.getByRole("button", {name: "Übernehmen"}).click();
+  await channelGain.locator('[data-state="success"]').waitFor();
+  await page.locator("#nav-overview").click();
+  assert.equal(await page.locator('.channel[data-channel="Out6"] .gain-now').textContent(), "-19,9 dB");
   await page.locator("#nav-dynamics").click();
   for (const [channel, processor, selector, value] of [
     ["InD", "Kompressor", "#channel-input-compressor", "-18"],
