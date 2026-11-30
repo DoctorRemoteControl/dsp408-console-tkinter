@@ -31,9 +31,10 @@ python3 -m venv .venv
 ```
 
 The launcher prints the local URL. Open it manually if the browser does not
-appear. Tabs at that URL share one device connection. **Disconnect** releases
-it immediately. Closing the final tab releases it after a three-second reload
-grace period. **Quit application** also stops the local service.
+appear. Tabs at that URL share the open DSP connections and the selected
+device. **Disconnect** releases the selected device. Closing the final tab
+releases every connection after a three-second reload grace period.
+**Quit application** also stops the local service.
 
 ## Connect to a DSP
 
@@ -50,7 +51,10 @@ grace period. **Quit application** also stops the local service.
   sudo setfacl -m "u:$(id -un):rw" /dev/hidrawN
   ```
 
-Use one active controller session per DSP.
+Use one active controller session per DSP. You can connect multiple DSPs in
+the same console, monitor their meters together and select the device whose
+settings you want to edit. An optional device name distinguishes DSPs in the
+console and lets you open independent simulators for the same firmware.
 
 For a 4x4 Mini or Mini Pro V010, connect in **USB** mode on Linux. The meter
 view shows four inputs and four outputs. Open **Device settings → Mini
@@ -149,7 +153,7 @@ confirm the displayed slot and previous name. The original editors use the Windo
 ANSI code page. The simulation uses Windows-1252 and accepts 0–14 printable
 bytes, including accented letters and the euro sign. Short names are padded with spaces.
 Toggle **Mute Out1**, save to U02, load F00, then load U02 to compare the
-readback. Each model keeps its own simulated presets until the app closes.
+readback. Each named simulation keeps its own presets until the app closes.
 
 The embedded working image and three preset images come from offline runs of
 the original Mini V010 build `20230511A` and Mini Pro V010 build `20230106A`.
@@ -409,9 +413,10 @@ python3 -m unittest discover -v
 The browser smoke test launches the installed console from outside the checkout.
 It verifies gain, compressor, limiter, high-pass, low-pass and FIR/IIR mode edits against an emulated FIR408 USB target,
 a FIR408 LAN loopback, link edits on a DSP204, Mini preset recall and store,
-and the connection lifecycle across browser tabs. With the virtual
-environment from the Linux setup above, Node.js and Chromium installed, run
-the following commands. Set `CHROMIUM_PATH` to your Chromium executable.
+independent same-firmware simulations, and the connection lifecycle across
+browser tabs. With the virtual environment from the Linux setup above, Node.js
+and Chromium installed, run the following commands. Set `CHROMIUM_PATH` to
+your Chromium executable.
 
 ```sh
 npm install --prefix .venv --ignore-scripts --no-save playwright-core@1.64.1

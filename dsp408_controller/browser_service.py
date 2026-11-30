@@ -9,6 +9,7 @@ import select
 import threading
 import time
 import webbrowser
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -29,7 +30,7 @@ class ConsoleServer(ThreadingHTTPServer):
         self.origin = "http://%s:%d" % self.server_address
         self.authority = urlsplit(self.origin).netloc
         self.host = BrowserHost()
-        self.lock = threading.RLock()
+        self.lock = self.host.lock
         self.tabs = set()
         self.release = None
         self.grace = grace
@@ -56,49 +57,109 @@ class ConsoleServer(ThreadingHTTPServer):
 
     def _expire(self, timer):
         with self.lock:
-            if not self.tabs and self.release is timer:
-                self.release = None
-                self.host.disconnect()
+            if self.tabs or self.release is not timer:
+                return
+            self.release = None
+            devices = self.host.forget_all()
+        self._close_devices(devices)
+
+    def _require_tab(self, payload):
+        tab = payload.get("tab")
+        if self.stopping.is_set() or not isinstance(tab, str) or tab not in self.tabs:
+            raise HostError("The browser tab is disconnected. Reload the console.", 409)
+
+    def _require_selection(self, payload):
+        self._require_tab(payload)
+        device = self.host.selected
+        if (payload.get("identity") != device.identity or
+                payload.get("deviceId", device.device_id) != device.device_id):
+            raise ConnectionChanged("The connection changed. Reload the console.", 409)
+
+    def _close_devices(self, devices):
+        with ExitStack() as stack:
+            for device in devices:
+                stack.callback(self.host.close, device)
+
+    def _request(self, device, action, payload):
+        retired = False
+        try:
+            with device.lock:
+                with self.lock:
+                    if action == "device-meters":
+                        self._require_tab(payload)
+                        if self.host.devices.get(device.device_id) is not device:
+                            raise HostError("The DSP is not connected.", 404)
+                    else:
+                        self._require_selection(payload)
+                link_closed = False
+                reading_meters = action == "device-meters" or payload.get("operation") == "meters"
+                try:
+                    if action == "device-meters":
+                        return device.read("meters", {})
+                    if payload.get("method") == "GET":
+                        return device.read(payload["operation"], payload.get("query", {}))
+                    if payload.get("method") == "POST":
+                        return device.write(payload["operation"], payload.get("body", {}))
+                    raise HostError("Unsupported DSP request method", 405)
+                except DspError as exc:
+                    link_closed = exc.code == "link_closed"
+                    raise
+                except OSError:
+                    link_closed = reading_meters
+                    raise
+                finally:
+                    if link_closed or (device.session and device.session._needs_reconnect):
+                        with self.lock:
+                            retired = self.host.forget(device)
+        finally:
+            if retired:
+                self.host.close(device)
 
     def dispatch(self, action, payload):
         with self.lock:
-            if self.stopping.is_set() or payload.get("tab") not in self.tabs:
-                raise HostError("The browser tab is disconnected. Reload the console.", 409)
+            self._require_tab(payload)
             host = self.host
             if action == "describe":
                 return host.describe()
             if action == "targets":
                 return host.list_targets(payload.get("transport"))
-            if payload.get("identity") != host.identity:
-                raise ConnectionChanged("The connection changed. Reload the console.", 409)
-            if action == "connect":
-                return host.connect(payload)
-            if action == "disconnect":
-                return host.disconnect()
-            if action == "quit":
-                self.stopping.set()
-                host.disconnect()
+            if action == "devices":
+                return host.list_devices()
+            if action == "device-meters":
+                device = host.device(payload.get("id"))
+            else:
+                self._require_selection(payload)
+                device = host.selected
+                if action == "select":
+                    return host.select(payload.get("id"))
+                if action == "quit":
+                    self.stopping.set()
+                    devices = host.forget_all()
+
+        if action in ("request", "device-meters"):
+            return self._request(device, action, payload)
+        if action == "connect":
+            return host.connect(payload, authorize=lambda: self._require_selection(payload))
+        if action == "disconnect":
+            return host.disconnect(authorize=lambda: self._require_selection(payload))
+        if action == "quit":
+            try:
+                self._close_devices(devices)
+            finally:
                 threading.Thread(target=self.shutdown, daemon=True).start()
-                return dict(ok=True)
-            if action == "request":
-                try:
-                    if payload.get("method") == "GET":
-                        return host.read(payload["operation"], payload.get("query", {}))
-                    if payload.get("method") == "POST":
-                        return host.write(payload["operation"], payload.get("body", {}))
-                    raise HostError("Unsupported DSP request method", 405)
-                finally:
-                    if host.session and host.session._needs_reconnect:
-                        host.disconnect()
-            raise HostError("Unknown local service operation", 404)
+            return dict(ok=True)
+        raise HostError("Unknown local service operation", 404)
 
     def server_close(self):
         self.stopping.set()
         with self.lock:
             if self.release:
                 self.release.cancel()
-            self.host.disconnect()
-        super().server_close()
+            devices = self.host.forget_all()
+        try:
+            self._close_devices(devices)
+        finally:
+            super().server_close()
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):

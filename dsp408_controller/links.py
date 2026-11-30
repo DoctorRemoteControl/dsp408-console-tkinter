@@ -190,6 +190,17 @@ def wait_hid(fd: int, sending: bool, deadline: float) -> None:
             return
 
 
+def usb_endpoint(path: str) -> tuple[str, int] | None:
+    if not isinstance(path, str) or not path.startswith("/dev/") or not USB_NODE.fullmatch(path[5:]):
+        return None
+    device = Path("/sys/class/hidraw") / path[5:] / "device"
+    try:
+        # A replug can change the hidraw number without changing the USB port.
+        return str(device.resolve(strict=True).parent), 0
+    except OSError:
+        return None
+
+
 class HidLink:
     usb = True
 
@@ -210,13 +221,7 @@ class HidLink:
         except BaseException:
             os.close(fd)
             raise
-        usb_device = Path("/sys/class/hidraw") / Path(path).name / "device"
-        try:
-            # The interface path is stable even if Linux assigns a different hidraw node on replug.
-            endpoint = (str(usb_device.resolve(strict=True).parent), 0)
-        except OSError:
-            endpoint = None
-        return cls(fd, endpoint)
+        return cls(fd, usb_endpoint(path))
 
     def send(self, data: bytes, deadline: float) -> None:
         simple = len(data) == 4 and data[:3] == b"\x00\x01\x01" and data[3] in (0x10, 0x13, 0x2C, 0x40)

@@ -4,10 +4,12 @@ import json
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
 from dsp408_controller.browser_service import ConsoleHandler, ConsoleServer
-from dsp408_controller.protocol import MINI_FIRMWARE
+from dsp408_controller.protocol import MINI_FIRMWARE, encode_frame
+from tests.test_session import LoopbackDsp, reply
 
 
 class BrowserServiceTests(unittest.TestCase):
@@ -93,3 +95,111 @@ class BrowserServiceTests(unittest.TestCase):
         self.server.detach(c)
         time.sleep(0.2)
         self.assertFalse(self.server.host.describe()["connected"])
+
+    def test_same_firmware_devices_have_independent_state_and_reject_stale_tab_writes(self):
+        a = self.server.attach("tab-a")
+        b = self.server.attach("tab-b")
+        _, idle = self.post("describe", {"tab": a})
+
+        def scoped(tab, state):
+            return {"tab": tab, "deviceId": state.get("deviceId"), "identity": state["identity"]}
+
+        def connect(state, label):
+            status, connected = self.post("connect", dict(scoped(b, state), transport="simulation",
+                                                         id=MINI_FIRMWARE[0], label=label))
+            self.assertEqual(status, 200)
+            return connected
+
+        def request(scope, op, body=None):
+            return self.post("request", dict(scope, operation=op, method="POST" if body else "GET",
+                                             body=body or {}))
+
+        left = connect(idle, "Left DSP")
+        left_scope = scoped(a, left)
+        self.assertEqual(self.post("describe", {"tab": a})[1]["identity"], left["identity"])
+        _, left_status = request(left_scope, "status")
+        right = connect(left, "Right DSP")
+        right_scope = scoped(b, right)
+        self.assertNotEqual(left["deviceId"], right["deviceId"])
+        self.assertNotEqual(left["identity"], right["identity"])
+        status, devices = self.post("devices", {"tab": b})
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [(d["id"], d["label"], d["transport"], d["connected"], d["firmware"]) for d in devices],
+            [(left["deviceId"], "Left DSP", "simulation", True, MINI_FIRMWARE[0]),
+             (right["deviceId"], "Right DSP", "simulation", True, MINI_FIRMWARE[0])],
+        )
+        for device in devices:
+            status, sample = self.post("device-meters", {"tab": a, "id": device["id"]})
+            self.assertEqual(status, 200)
+            self.assertEqual([c["id"] for c in sample["channels"]],
+                             ["InA", "InB", "InC", "InD", "Out1", "Out2", "Out3", "Out4"])
+        self.assertEqual(self.post("device-meters", {"id": left["deviceId"]})[0], 409)
+        self.assertEqual(self.post("device-meters", {"tab": a, "id": "missing"})[0], 404)
+        _, right_status = request(right_scope, "status")
+        write = {"channel": "Out1", "value": "on", "settings_version": left_status["settings_version"]}
+        self.assertEqual(left_status["settings_version"], right_status["settings_version"])
+        self.assertEqual(request(left_scope, "mute", write)[0], 409)
+        self.assertEqual(request(dict(right_scope, deviceId=left["deviceId"]), "mute", write)[0], 409)
+        self.assertFalse(request(right_scope, "status")[1]["channels"][4]["muted"])
+        status, selected = self.post("select", dict(right_scope, id=left["deviceId"]))
+        self.assertEqual(status, 200)
+        self.assertEqual(selected["identity"], left["identity"])
+        self.assertEqual(request(left_scope, "mute", write)[0], 200)
+        self.assertTrue(request(left_scope, "status")[1]["channels"][4]["muted"])
+        status, selected = self.post("disconnect", left_scope)
+        self.assertEqual(status, 200)
+        self.assertEqual(selected["deviceId"], right["deviceId"])
+        self.assertFalse(request(right_scope, "status")[1]["channels"][4]["muted"])
+        resumed = connect(right, "Left DSP")
+        self.assertEqual(resumed["deviceId"], left["deviceId"])
+        self.assertNotEqual(resumed["identity"], left["identity"])
+        self.assertEqual(request(left_scope, "mute", write)[0], 409)
+        self.assertTrue(request(scoped(b, resumed), "status")[1]["channels"][4]["muted"])
+
+    def test_last_tab_releases_every_device(self):
+        tab = self.server.attach("tab")
+        self.server.host.connect(dict(transport="simulation", id=MINI_FIRMWARE[0]))
+        self.server.host.connect(dict(transport="simulation", id=MINI_FIRMWARE[1]))
+        self.assertEqual(len(self.post("devices", {"tab": tab})[1]), 2)
+        self.server.detach(tab)
+        time.sleep(0.2)
+        self.assertEqual(self.post("devices", {"tab": self.server.attach("return")})[1], [])
+
+    def test_meter_polls_do_not_wait_for_a_different_device_and_failure_is_isolated(self):
+        tab = self.server.attach("tab")
+
+        def connect(peer, label):
+            address, port = peer.server_address
+            return self.server.host.connect(dict(transport="tcp", address=address, port=port, label=label))
+
+        def meters(device):
+            return self.post("device-meters", {"tab": tab, "id": device["deviceId"]})
+
+        entered, release = threading.Event(), threading.Event()
+
+        def wait(timeout):
+            entered.set()
+            return release.wait(timeout)
+
+        with LoopbackDsp("FIR408 V0113P") as left_peer, LoopbackDsp("FIR408 V0113P") as right_peer:
+            left, right = connect(left_peer, "Left"), connect(right_peer, "Right")
+            self.assertEqual(connect(right_peer, "Right")["identity"], right["identity"])
+            left_peer.reply_gates[(0x40, ())] = Mock(wait=wait)
+            with ThreadPoolExecutor(max_workers=2) as worker:
+                pending = worker.submit(meters, left)
+                try:
+                    self.assertTrue(entered.wait(2))
+                    status, sample = worker.submit(meters, right).result(timeout=1)
+                    self.assertEqual(status, 200)
+                    self.assertIsNotNone(sample["recorded_at"])
+                    self.assertFalse(pending.done())
+                finally:
+                    release.set()
+                self.assertEqual(pending.result(timeout=2)[0], 200)
+
+            left_peer.reply_overrides[(0x40, ())] = encode_frame(reply(0x40, b""))
+            self.assertEqual(meters(left)[0], 502)
+            self.assertEqual(meters(right)[0], 200)
+            self.assertEqual([d["id"] for d in self.post("devices", {"tab": tab})[1]], [right["deviceId"]])
+            self.assertEqual(self.post("describe", {"tab": tab})[1]["identity"], right["identity"])

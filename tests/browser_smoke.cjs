@@ -321,3 +321,70 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   assert.deepEqual(errors, []);
   assert.equal(peer.exitCode, null);
 });
+
+test("installed browser adapter keeps both simulations available across device switches", async t => {
+  const launcher = process.env.DSP_MODULE_PYTHON || process.env.DSP_LAUNCHER || "dsp408-controller";
+  const args = process.env.DSP_MODULE_PYTHON ? ["-m", "dsp408_controller"] : [];
+  const app = spawn(launcher, args, { cwd: os.tmpdir(), env: { ...process.env, BROWSER: "true" },
+    stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => app.kill());
+  const [url] = await Promise.race([
+    once(createInterface({ input: app.stdout }), "line"),
+    once(app, "exit").then(([code]) => { throw new Error("Console exited: " + code); }),
+  ]);
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(new URL("/control-icons.svg", url).href);
+
+  const connect = label => page.evaluate(async name => {
+    const host = (await import("/console-adapter.js")).createHost();
+    await host.describe();
+    return host.connect({ transport: "simulation", id: "4x4MINI V010", label: name });
+  }, label);
+  const left = await connect("Left");
+  await assert.rejects(page.evaluate(async () => {
+    const host = (await import("/console-adapter.js")).createHost();
+    await host.request("status");
+  }), /device connection changed/i);
+  await page.reload();
+  await page.evaluate(async () => {
+    const host = (await import("/console-adapter.js")).createHost();
+    const { deviceId, identity } = await host.describe();
+    await host.request("status", { deviceId, identity });
+    await host.request("mute", { method: "POST", deviceId, identity, body: { channel: "Out1", value: "on" } });
+  });
+  const right = await connect("Right");
+  await page.reload();
+  const monitored = await page.evaluate(async () => {
+    const host = (await import("/console-adapter.js")).createHost();
+    const selected = await host.describe();
+    const devices = await host.listDevices();
+    const levels = await Promise.all(devices.map(device => host.readDeviceMeters(device.id)));
+    const state = await host.request("status");
+    return { selected: selected.deviceId, devices, counts: levels.map(sample => sample.channels.length),
+      muted: state.channels.find(channel => channel.id === "Out1").muted };
+  });
+  assert.equal(monitored.selected, right.deviceId);
+  assert.deepEqual(monitored.devices.map(device => [device.id, device.label]),
+    [[left.deviceId, "Left"], [right.deviceId, "Right"]]);
+  assert.deepEqual(monitored.counts, [8, 8]);
+  assert.equal(monitored.muted, false);
+  await assert.rejects(page.evaluate(async previous => {
+    const host = (await import("/console-adapter.js")).createHost();
+    await host.request("mute", { method: "POST", deviceId: previous.deviceId, identity: previous.identity,
+      body: { channel: "Out1", value: "on" } });
+  }, left), /device connection changed/i);
+  const switched = await page.evaluate(async id => {
+    const host = (await import("/console-adapter.js")).createHost();
+    return host.selectDevice(id);
+  }, left.deviceId);
+  assert.equal(switched.identity, left.identity);
+  await page.reload();
+  assert.equal(await page.evaluate(async () => {
+    const host = (await import("/console-adapter.js")).createHost();
+    await host.describe();
+    const state = await host.request("status");
+    return state.channels.find(channel => channel.id === "Out1").muted;
+  }), true);
+});

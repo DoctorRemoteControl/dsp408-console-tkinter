@@ -20,19 +20,19 @@ export function createHost() {
 }
 
 function openService() {
-  let socket, ready, tab, identity;
+  let socket, ready, binding, changing = false;
   const versions = new Map();
   const changes = new BroadcastChannel("dsp408-connection");
   changes.onmessage = event => {
-    if (identity && event.data !== identity) location.reload();
+    if (binding && event.data !== binding.identity) location.reload();
   };
   function attach() {
     if (!ready) {
-      tab = crypto.randomUUID();
+      const tab = crypto.randomUUID();
       const stream = new WebSocket("ws://" + location.host + "/host/tab/" + tab);
       socket = stream;
       ready = new Promise((resolve, reject) => {
-        stream.onopen = resolve;
+        stream.onopen = () => resolve(tab);
         stream.onerror = () => reject(new Error("Local console connection failed"));
         stream.onclose = () => {
           reject(new Error("Local console connection closed"));
@@ -45,11 +45,11 @@ function openService() {
   addEventListener("pagehide", () => { socket?.close(); ready = undefined; });
   addEventListener("pageshow", event => { if (event.persisted) void attach().catch(() => {}); });
 
-  async function call(action, payload = {}, signal) {
-    await attach();
+  async function call(action, payload = {}, signal, scope = binding) {
+    const tab = await attach();
     const response = await fetch("/host/" + action, { method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...payload, tab, identity }), signal,
+      body: JSON.stringify({ ...payload, tab, ...scope }), signal,
     });
     const result = await response.json();
     if (!response.ok) {
@@ -61,21 +61,40 @@ function openService() {
     return result;
   }
 
-  async function connection(action, options) {
-    const result = await call(action, options);
-    if (identity !== result.identity) versions.clear();
-    identity = result.identity;
-    if (action !== "describe") changes.postMessage(identity);
+  async function describe() {
+    const result = await call("describe");
+    if (!binding) binding = { deviceId: result.deviceId, identity: result.identity };
+    if (result.identity !== binding.identity) location.reload();
     return result;
   }
 
+  async function connection(action, options) {
+    if (changing) throw new Error("The device connection is changing.");
+    changing = true;
+    try {
+      const result = await call(action, options);
+      changes.postMessage(result.identity);
+      return result;
+    } catch (error) {
+      changing = false;
+      throw error;
+    }
+  }
+
   return {
-    describe: () => connection("describe"),
+    describe,
     listTargets: transport => call("targets", { transport }),
+    listDevices: () => call("devices"),
+    selectDevice: id => connection("select", { id }),
+    readDeviceMeters: (id, { signal } = {}) => call("device-meters", { id }, signal),
     connect: target => connection("connect", target),
     disconnect: () => connection("disconnect"),
     quit: () => call("quit"),
-    async request(operation, { method = "GET", query = {}, body = {}, signal } = {}) {
+    async request(operation, { method = "GET", query = {}, body = {}, signal, deviceId, identity } = {}) {
+      if (changing || (deviceId !== undefined && deviceId !== binding?.deviceId) ||
+          (identity !== undefined && identity !== binding?.identity)) {
+        throw new Error("The device connection changed. Reload the console.");
+      }
       const source = method === "POST" ? writeReads[operation] : operation;
       const key = versionKey(source, query.channel || body.channel);
       if (method === "POST" && source && body.settings_version === undefined) {

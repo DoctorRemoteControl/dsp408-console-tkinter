@@ -1,16 +1,19 @@
-"""One native DSP session shared by the desktop browser tabs.
+"""Independent DSP sessions shared by the desktop browser tabs.
 
-The HTTP server serializes calls into this object. Each read stores its native records
-with a revision. Edits use those records as the baseline for DspSession's device checks.
+The HTTP server serializes calls per device. Each read stores its native records with a
+revision. Edits use those records as the baseline for DspSession's device checks.
 """
 
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_FLOOR
 from hashlib import sha256
+from ipaddress import ip_address
 from math import isfinite
 import secrets
 import sys
+from threading import Lock, RLock
 
 from . import browser_data as data
 from .compressors import CompressorValues
@@ -19,7 +22,7 @@ from .fir_generator import FirGeneratorValues
 from .gates import GateValues
 from .limiters import LimiterValues
 from .link_groups import LinkEditStore
-from .links import HidLink, TcpLink, list_usb_devices
+from .links import HidLink, TcpLink, list_usb_devices, usb_endpoint
 from .mini_simulation import MiniPresetSimulation
 from .protocol import CHANNELS, CROSSOVER_MODES, FIR_FIRMWARE, MINI_FIRMWARE, DspError, uses_classic_meters
 from .session import DspSession
@@ -85,80 +88,67 @@ def checked(result):
         raise HostError("The DSP acknowledged the change, but reported a different value.", 502)
 
 
-class BrowserHost:
-    def __init__(self, plans=None):
-        self.plans = plans or LinkEditStore()
-        self.simulators = {}
-        self.sim_versions = {}
+@dataclass
+class SimulationState:
+    model: MiniPresetSimulation
+    revision: int = 0
+
+
+class BrowserDevice:
+    def __init__(self, plans, device_id=None, label="", simulation=None):
+        self.plans = plans
+        self.device_id = device_id
+        self.label = label
+        self.simulation = simulation
+        self.lock = Lock()
         self.native = ExitStack()
-        self.session = self.simulator = self.preview = None
+        self.session = self.preview = None
         self.transport = self.target = self.firmware = None
         self.identity = secrets.token_hex(16)
         self.snapshots = {}
         self.sequence = 0
 
-    def list_targets(self, transport):
-        if transport == "simulation":
-            return [dict(id=f, label=f) for f in MINI_FIRMWARE]
-        if transport == "usb":
-            return [
-                dict(id=d.path, label=f"{d.name} ({d.path})", accessible=d.accessible)
-                for d in list_usb_devices()
-            ]
-        return []
+    @property
+    def simulator(self):
+        return self.simulation.model if self.simulation else None
 
-    def connect(self, options):
-        if self.firmware:
-            raise HostError("Disconnect the current device first.", 409)
-        transport = options.get("transport")
-        if transport == "simulation":
-            firmware = options.get("id")
-            if firmware not in MINI_FIRMWARE:
-                raise HostError("Select a Mini simulation model")
-            if firmware not in self.simulators:
-                self.simulators[firmware] = MiniPresetSimulation(firmware)
-                self.sim_versions[firmware] = 0
-            self.simulator = self.simulators[firmware]
-            self.target = dict(transport=transport, id=firmware)
-            self.firmware = firmware
+    def open(self, target):
+        transport = target["transport"]
+        if self.simulation:
+            self.firmware = target["id"]
         else:
             with ExitStack() as stack:
                 if transport == "tcp":
-                    host, port = options["address"], int(options.get("port") or 9761)
-                    link = stack.enter_context(TcpLink.open(host, port))
-                    target = dict(transport=transport, address=host, port=port)
-                elif transport == "usb":
-                    target = dict(transport=transport, id=options["id"])
-                    link = stack.enter_context(HidLink.open(options["id"]))
+                    link = stack.enter_context(TcpLink.open(target["address"], target["port"]))
                 else:
-                    raise HostError("Unknown DSP transport")
+                    link = stack.enter_context(HidLink.open(target["id"]))
                 pending = link.endpoint and self.plans.load(link.endpoint)
-                session = DspSession(link, pending_link_edit=bool(pending))
+                self.session = DspSession(link, pending_link_edit=bool(pending))
                 self.native = stack.pop_all()
-                self.session, self.firmware, self.target = session, session.firmware, target
-        self.transport = transport
-        self.identity = secrets.token_hex(16)
-        return self.describe()
+                self.firmware = self.session.firmware
+        self.transport, self.target = transport, target
+        if not self.label:
+            if self.simulator:
+                suffix = "Simulation"
+            else:
+                suffix = target.get("id") or f"{target['address']}:{target['port']}"
+            self.label = f"{self.firmware} · {suffix}"
 
-    def disconnect(self):
-        self.session = self.simulator = self.preview = None
-        self.transport = self.target = self.firmware = None
-        self.identity = secrets.token_hex(16)
-        self.snapshots.clear()
-        self.native.close()
-        return self.describe()
+    def close(self):
+        with self.lock:
+            self.native.close()
+
+    def summary(self):
+        return dict(id=self.device_id, label=self.label, transport=self.transport,
+                    connected=True, firmware=self.firmware)
 
     def describe(self):
         transports = ["tcp", *(["usb"] if sys.platform.startswith("linux") else []), "simulation"]
         inputs, outputs, reads, writes, actions = self._features()
-        label = self.firmware or ""
-        if self.simulator:
-            label += " · Simulation"
-        elif self.target:
-            label += " · " + (self.target.get("id") or f"{self.target['address']}:{self.target['port']}")
         return dict(
             connected=bool(self.firmware),
-            label=label,
+            label=self.label,
+            firmware=self.firmware,
             inputs=inputs,
             outputs=outputs,
             transport=self.transport,
@@ -167,6 +157,7 @@ class BrowserHost:
             readChannels=reads,
             writes=[*actions, *writes],
             target=self.target,
+            deviceId=self.device_id,
             identity=self.identity,
             canQuit=True,
             bandCounts={c: 7 for c in outputs} if self.firmware in MINI_FIRMWARE else {},
@@ -286,7 +277,7 @@ class BrowserHost:
                 )
             result = self._record("presets-json", directory, result)
             if self.simulator:
-                result["simulation_revision"] = self.sim_versions[fw]
+                result["simulation_revision"] = self.simulation.revision
         elif op == "fir-backup":
             index = CHANNELS.index(channel)
             result = dict(
@@ -474,7 +465,7 @@ class BrowserHost:
             baseline = self._baseline("status", body)
             if self.simulator:
                 self.simulator.set_mute(toggle(v))
-                self.sim_versions[self.firmware] += 1
+                self.simulation.revision += 1
             elif op == "name":
                 checked(s.set_channel_name(index, v, baseline[1][index]))
             else:
@@ -596,7 +587,7 @@ class BrowserHost:
 
     def _change_simulation(self, op, body):
         sim = self.simulator
-        version = self.sim_versions[self.firmware]
+        version = self.simulation.revision
         if str(version) != str(body.get("revision")):
             raise HostError("The simulated configuration changed.", 409)
         slot = self._slot(sim.directory().slots, body["slot"])
@@ -604,6 +595,151 @@ class BrowserHost:
             sim.store(slot.number, body["name"], slot if slot.occupied else None)
         else:
             sim.recall(slot.number)
-        self.sim_versions[self.firmware] += 1
+        self.simulation.revision += 1
         self.snapshots.clear()
         return dict(ok=True, outcome="verified", simulation_revision=version + 1)
+
+
+class BrowserHost:
+    def __init__(self, plans=None):
+        self.plans = plans or LinkEditStore()
+        self.lock = RLock()
+        self.devices = {}
+        self.opening = set()
+        self.closing = set()
+        self.simulations = {}
+        self.selected = BrowserDevice(self.plans)
+
+    @property
+    def identity(self):
+        return self.selected.identity
+
+    @property
+    def session(self):
+        return self.selected.session
+
+    @staticmethod
+    def list_targets(transport):
+        if transport == "simulation":
+            return [dict(id=f, label=f) for f in MINI_FIRMWARE]
+        if transport == "usb":
+            return [dict(id=d.path, label=f"{d.name} ({d.path})", accessible=d.accessible)
+                    for d in list_usb_devices()]
+        return []
+
+    def list_devices(self):
+        return [device.summary() for device in self.devices.values()]
+
+    def device(self, device_id):
+        if not isinstance(device_id, str) or device_id not in self.devices:
+            raise HostError("The DSP is not connected.", 404)
+        return self.devices[device_id]
+
+    def select(self, device_id):
+        self.selected = self.device(device_id)
+        return self.describe()
+
+    def connect(self, options, *, authorize=None):
+        transport = options.get("transport")
+        label = options.get("label", "")
+        if not isinstance(label, str):
+            raise HostError("Expected a device name")
+        label = label.strip()
+        target = dict(transport=transport)
+        if transport == "tcp":
+            try:
+                address = options["address"]
+                if not isinstance(address, str):
+                    raise ValueError
+                address = str(ip_address(address))
+            except ValueError as exc:
+                raise DspError("invalid_address") from exc
+            port = int(options.get("port") or 9761)
+            target.update(address=address, port=port)
+            key = transport, address, port
+        elif transport == "usb":
+            target["id"] = options["id"]
+            key = transport, usb_endpoint(target["id"]) or target["id"]
+        elif transport == "simulation":
+            firmware = options.get("id")
+            if firmware not in MINI_FIRMWARE:
+                raise HostError("Select a Mini simulation model")
+            target["id"] = firmware
+            key = transport, firmware, label
+        else:
+            raise HostError("Unknown DSP transport")
+        if label:
+            target["label"] = label
+        device_id = sha256(repr(key).encode()).hexdigest()
+        with self.lock:
+            if authorize:
+                authorize()
+            if device_id in self.devices:
+                if label:
+                    self.devices[device_id].label = label
+                    self.devices[device_id].target = target
+                return self.select(device_id)
+            if device_id in self.opening or device_id in self.closing:
+                raise HostError("The DSP connection is changing. Try again.", 409)
+            simulation = None
+            if transport == "simulation":
+                simulation = self.simulations.get(device_id)
+                if simulation is None:
+                    simulation = self.simulations[device_id] = SimulationState(MiniPresetSimulation(firmware))
+            self.opening.add(device_id)
+        device = BrowserDevice(self.plans, device_id, label, simulation)
+        try:
+            device.open(target)
+            with self.lock:
+                if authorize:
+                    authorize()
+                self.devices[device_id] = self.selected = device
+                return self.describe()
+        except BaseException:
+            device.close()
+            raise
+        finally:
+            with self.lock:
+                self.opening.remove(device_id)
+
+    def forget(self, device):
+        removed = self.devices.get(device.device_id) is device
+        if removed:
+            del self.devices[device.device_id]
+            self.closing.add(device.device_id)
+        if self.selected is device:
+            self.selected = next(iter(self.devices.values()), None) or BrowserDevice(self.plans)
+        return removed
+
+    def close(self, device):
+        try:
+            device.close()
+        finally:
+            with self.lock:
+                self.closing.discard(device.device_id)
+
+    def disconnect(self, *, authorize=None):
+        with self.lock:
+            if authorize:
+                authorize()
+            device = self.selected
+            self.forget(device)
+            result = self.describe()
+        self.close(device)
+        return result
+
+    def forget_all(self):
+        devices = list(self.devices.values())
+        self.closing.update(self.devices)
+        self.devices.clear()
+        self.selected = BrowserDevice(self.plans)
+        return devices
+
+    def describe(self):
+        return self.selected.describe()
+
+    def read(self, op, query):
+        return self.selected.read(op, query)
+
+    def write(self, op, body):
+        return self.selected.write(op, body)
