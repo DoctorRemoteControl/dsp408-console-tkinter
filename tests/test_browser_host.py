@@ -152,6 +152,45 @@ class BrowserHostTests(unittest.TestCase):
         body.update({f"arg{i}": str(arg) for i, arg in enumerate(args, 1)})
         return self.host.write(operation, body)
 
+    def test_fractional_json_selectors_never_reach_the_dsp(self):
+        from tests.test_compressors import FIR_RECORD
+        from tests.test_fir_generator import RECORD
+
+        fixtures = (
+            ("FIR408 V0113P", "peq-json", "peq", "InA", 4.9, (1000, 1, 0, "peak", "off")),
+            ("FIR408 V0113P", "input-compressors-json", "input-compressor", "InD", -3, (1, 10, 100, 2, 1000, 2.9)),
+            ("FIR408 V0113P", "fir-json", "fir-generator", "Out8", "lowpass", ("0x02", 1000, 1000, 512.9)),
+            ("DSP408 V0104", "test-tone", "test-tone-sine", None, 2.9, ()),
+        )
+        for firmware, read, op, channel, value, args in fixtures:
+            with self.subTest(op=op), LoopbackDsp(firmware) as peer:
+                peer.dsp.config_overrides.update({542: FIR_RECORD, 1352: RECORD})
+                self.connect_peer(peer)
+                version = self.host.read(read, {"channel": channel} if op == "peq" else {})["settings_version"]
+                body = dict(channel=channel, value=value, settings_version=version)
+                body.update({f"arg{i}": arg for i, arg in enumerate(args, 1)})
+                start = len(peer.dsp.requests)
+                try:
+                    with self.assertRaisesRegex(HostError, "whole number"):
+                        self.host.write(op, body)
+                    self.assertEqual(peer.dsp.requests[start:], [])
+                finally:
+                    self.host.disconnect()
+
+    def test_boolean_delay_and_peq_q_do_not_become_numeric_settings(self):
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            self.connect_peer(peer)
+            for op, read, args in (
+                ("delay", "channel-status", {"value": True}),
+                ("peq", "peq-json", {"value": 1, "arg1": 1000, "arg2": True, "arg3": 0, "arg4": "peak", "arg5": "off"}),
+            ):
+                with self.subTest(op=op):
+                    version = self.host.read(read, {"channel": "InA"})["settings_version"]
+                    start = len(peer.dsp.requests)
+                    with self.assertRaisesRegex(HostError, "Expected a number"):
+                        self.host.write(op, dict(channel="InA", settings_version=version, **args))
+                    self.assertEqual(peer.dsp.requests[start:], [])
+
     def test_invalid_json_db_inputs_do_not_send_a_write(self):
         with LoopbackDsp("FIR408 V0113P") as peer:
             peer.dsp.config_overrides[658] = pack("<5H", 15, 49, 499, 0, 220)

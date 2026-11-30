@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_FLOOR
 from hashlib import sha256
+from math import isfinite
 import secrets
 import sys
 
@@ -60,6 +61,13 @@ def db_value(value, minimum, maximum, *, channel_gain=False):
             # Text controls use the first decimal before selecting a tenth or half-dB position.
             db = db.quantize(Decimal("0.1"), rounding=ROUND_DOWN)
     return float(db)
+
+
+def number_parameter(value):
+    number = float(decimal_parameter(value))
+    if not isfinite(number):
+        raise HostError("Expected a finite number")
+    return number
 
 
 def whole_number(value):
@@ -481,7 +489,7 @@ class BrowserHost:
                 elif op == "gain":
                     value = db_value(v, -60, 12, channel_gain=True)
                 else:
-                    value = float(v)
+                    value = number_parameter(v)
                 try:
                     checked(setters[op](index, value, reviewed=baseline[0][index]))
                 except DspError as exc:
@@ -499,7 +507,7 @@ class BrowserHost:
         if op in ("test-tone-source", "test-tone-sine"):
             self._baseline("test-tone", body)
             tone = (
-                s.set_test_tone(data.SOURCES.index(v)) if op.endswith("source") else s.set_test_tone(3, int(v))
+                s.set_test_tone(data.SOURCES.index(v)) if op.endswith("source") else s.set_test_tone(3, whole_number(v))
             )
             current = self._record("test-tone", tone, data.tone_row(self.firmware, tone))
             return dict(
@@ -534,10 +542,10 @@ class BrowserHost:
         args = [body.get(f"arg{i}") for i in range(1, 7)]
         result = dict(ok=True, outcome="verified")
         if op == "peq":
-            band = int(v) - 1
+            band = whole_number(v) - 1
             if not 0 <= band < len(baseline):
                 raise HostError("Invalid EQ band")
-            values = PeqValues(float(args[0]), db_value(args[2], -12, 12), float(args[1]), args[3], toggle(args[4]))
+            values = PeqValues(number_parameter(args[0]), db_value(args[2], -12, 12), number_parameter(args[1]), args[3], toggle(args[4]))
             checked(s.set_peq(index, band, values, baseline[band]))
         elif op == "fir-mode":
             checked(s.set_fir_mode(index, v, baseline))
@@ -564,21 +572,21 @@ class BrowserHost:
             values = CompressorValues(
                 db_value(v, -90, 20),
                 *map(whole_number, args[:4]),
-                float(args[4]) if args[4] is not None else None,
-                int(args[5]) if args[5] is not None else None,
+                number_parameter(args[4]) if args[4] is not None else None,
+                whole_number(args[5]) if args[5] is not None else None,
             )
             checked(s.set_compressor(index, values, baseline[c]))
         elif op == "crossover":
             side = ("hp", "lp").index(v)
             checked(
                 s.set_crossover(
-                    index, side, float(args[0]), CROSSOVER_MODES.index(args[1].upper()), baseline[0][c]
+                    index, side, number_parameter(args[0]), CROSSOVER_MODES.index(args[1].upper()), baseline[0][c]
                 )
             )
             result["readback"] = data.crossover_row(c, s.crossovers[index])
         elif op == "fir-generator":
             values = FirGeneratorValues(
-                v, data.WINDOWS.index(args[0]), float(args[1]), float(args[2]), int(args[3])
+                v, data.WINDOWS.index(args[0]), number_parameter(args[1]), number_parameter(args[2]), whole_number(args[3])
             )
             checked(s.set_fir_generator(index, values, baseline[c]))
         self.snapshots.pop(key, None)
