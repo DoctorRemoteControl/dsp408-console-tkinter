@@ -130,14 +130,14 @@ Python reads the ten configuration blocks for channel names, gains, mute and
 polarity, output delays, channel groups, the four-by-four routing matrix,
 both output crossovers, seven PEQ bands per output with band and global
 bypass, input gates and output compressors. **Test tone** reads the source
-and stored sine frequency. **Presets → Read preset list** reads the active
-slot, live name and all 30 user slots with their reported names and occupancy.
+and stored sine frequency. Opening **Presets** reads the active slot, live name
+and all 30 user slots with their reported names and occupancy.
 
 ## Mini preset simulation
 
 Mini preset recall and store are available only in the offline simulator.
 While disconnected, choose **Simulator** under **Device connection**, select a firmware
-identity and connect. In **Presets**, select **Read preset list**.
+identity and connect, then open **Presets**.
 The active slot and live name appear above the directory. F00
 recalls factory settings. U01 and U30 start with distinct stored settings.
 Select an occupied slot to load it, or select any user slot to save. For an occupied destination,
@@ -155,7 +155,7 @@ bytes and resets the test source, sine selector and output EQ bypass.
 
 ## Device controls
 
-**Common** opens Gain, Gate, Compressor, Limiter, Delay, Matrix and GEQ. Gain shows levels, gain and mute.
+**Common** shows Gain and the dynamics, delay, matrix or GEQ pages available for the connection. Gain shows levels, gain and mute.
 Choose a channel under **Inputs** or **Outputs** for its basic settings, links, PEQ, crossovers
 and available dynamics processors. Each bank remembers its last channel and editor.
 The preset button in the header opens the preset directory.

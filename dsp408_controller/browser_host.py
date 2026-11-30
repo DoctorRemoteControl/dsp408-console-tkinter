@@ -228,15 +228,17 @@ class BrowserHost:
                 else s.read_presets()
             )
             slots = directory.slots
+            slot = directory.active.slot
+            active_slot = slots[slot].label if slot is not None else None
             if op == "active-preset-slot":
-                slot = directory.active.slot
-                result = dict(slot=slots[slot].label if slot is not None else None)
+                result = dict(slot=active_slot)
             elif op == "preset-name-json":
                 selector = query["value"]
                 name = directory.active.name if selector == "active" else self._slot(slots, selector).name
                 result = dict(slot=selector, name=name or "")
             else:
                 result = dict(
+                    active_slot=active_slot,
                     active_name=directory.active.name or "",
                     slots=[dict(slot=p.label, name=p.name or "", available=p.occupied) for p in slots[1:]],
                 )

@@ -59,7 +59,8 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   const visibleIds = selector => page.locator(`button:is(${selector}):visible`).evaluateAll(tabs => tabs.map(tab => tab.id));
   assert.deepEqual(await visibleIds("#nav-common,#nav-inputs,#nav-outputs"), ["nav-common", "nav-inputs", "nav-outputs"]);
   assert.deepEqual(await visibleIds("#nav-overview,#nav-routing"), ["nav-overview", "nav-routing"]);
-  assert.ok(await page.locator("#open-presets").isVisible());
+  assert.ok(await page.locator("#open-presets").isHidden());
+  assert.ok(await page.locator("#nav-geq").isHidden());
   await page.locator("#nav-outputs").click();
   assert.deepEqual(await page.locator("button[data-channel-tab]:visible").evaluateAll(tabs => tabs.map(tab => tab.dataset.channelTab)),
     ["Out1", "Out2", "Out3", "Out4", "Out5", "Out6", "Out7", "Out8"]);
@@ -221,7 +222,8 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   assert(await fs.stat(marker));
   const last = await ctx.newPage();
   await last.goto(url + "&lang=en");
-  last.on("dialog", dialog => dialog.accept());
+  const approveDialog = dialog => dialog.accept();
+  last.on("dialog", approveDialog);
   await last.locator("#host-connect").waitFor();
   assert.equal(await last.locator(".channel-led").count(), 0);
   await last.locator(".host-fields input").nth(0).fill("127.0.0.1");
@@ -264,10 +266,29 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   await last.locator("#open-presets").click();
   await panel.getByRole("button", {name:"Read preset list"}).click();
   const slot = last.locator("#mini-preset-slot");
-  await slot.selectOption("U02");
-  await last.locator("#mini-preset-name").fill("München €");
+  const tile = panel.locator('.preset-slot[data-slot="U02"]');
+  await tile.waitFor();
+  assert.equal(await tile.getAttribute("data-availability"), "empty");
+  await tile.click();
+  assert.equal(await slot.inputValue(), "U02");
+  const presetName = last.locator("#mini-preset-name");
+  assert.notEqual(await presetName.inputValue(), "");
+  await presetName.fill("");
+  last.off("dialog", approveDialog);
+  const discard = last.waitForEvent("dialog", {timeout: 3000}).then(async dialog => {
+    const type = dialog.type();
+    await dialog.dismiss();
+    assert.equal(type, "confirm");
+  });
+  await Promise.all([discard, last.locator("#nav-outputs").click()]);
+  last.on("dialog", approveDialog);
+  assert.ok(await panel.isVisible());
+  assert.equal(await presetName.inputValue(), "");
+  assert.equal(await slot.inputValue(), "U02");
+  await presetName.fill("München €");
   await panel.getByRole("button", {name:"Save preset"}).click();
   await panel.getByText(/Saved in simulator.*U02/).waitFor();
+  assert.equal(await tile.getAttribute("data-active"), "true");
   for (const selected of ["F00", "U02"]) {
     await slot.selectOption(selected);
     await panel.getByRole("button", {name:"Load preset"}).click();

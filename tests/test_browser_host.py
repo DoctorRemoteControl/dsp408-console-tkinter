@@ -248,11 +248,14 @@ class BrowserHostTests(unittest.TestCase):
                         self.host.read("crossovers-json", {})["outputs"][1]["lp"]["mode"], "unknown"
                     )
                     self.assertEqual(self.host.read("test-tone", {})["source"], "sine")
-                    self.assertEqual(self.host.read("presets-json", {})["slots"][-1]["name"], "Main Hall")
+                    directory = self.host.read("presets-json", {})
+                    self.assertEqual(directory["active_slot"], "U30")
+                    self.assertEqual(directory["slots"][-1]["name"], "Main Hall")
                     self.assertEqual(cap["--set-mute"], [])
                     self.assertFalse(dsp.received_write)
                 else:
                     self.assertIn("Out8", cap["--set-gain"])
                     self.assertNotIn("--set-name", cap)
+                    self.assertNotIn("presets-json", self.host.describe()["reads"])
                     self.assertTrue(self.edit("channel-status", "gain", "Out8", "-3")["ok"])
                 self.host.disconnect()
