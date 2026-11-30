@@ -466,6 +466,11 @@ def gain_word(value: float) -> int:
     return int(raw.to_integral_value(rounding=ROUND_HALF_UP))
 
 
+def threshold_word(db: float) -> int:
+    # The dynamics editors truncate the signed half-dB position before adding the wire bias.
+    return int(db * 2) + 180
+
+
 def gain_from_word(raw: int) -> float:
     return raw / 2 - 60 if raw <= 80 else (raw - 280) / 10
 

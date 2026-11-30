@@ -35,9 +35,9 @@ class LimiterTests(unittest.TestCase):
     def test_fir_and_classic_writes_use_different_record_shapes_and_confirm_all_words(self):
         for firmware, address, index, before, values, encoded, blocks in (
             ("DSP408 V0104", 664, 4, pack("<4H", 49, 499, 0, 220),
-             LimiterValues(-6.26, None, 11, 1000, 1.9), pack("<4H", 10, 999, 1, 167), (13,)),
+             LimiterValues(-6.26, None, 11, 1000, 1.9), pack("<4H", 10, 999, 1, 168), (13,)),
             ("FIR408 V0113P", 1198, 9, pack("<5H", 15, 49, 499, 0, 220),
-             LimiterValues(-6.26, 13, 11, 1000, 3), pack("<5H", 13, 10, 999, 3, 167), (23, 24)),
+             LimiterValues(-6.26, 13, 11, 1000, 3), pack("<5H", 13, 10, 999, 3, 168), (23, 24)),
         ):
             with self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer:
                 peer.dsp.config_overrides[address] = before
@@ -48,7 +48,7 @@ class LimiterTests(unittest.TestCase):
                     status, actual = session.set_limiter(index, values, baseline)
                     self.assertEqual(status, "verified")
                     self.assertEqual(actual.write_args(), tuple(encoded))
-                    self.assertEqual(actual.values.threshold_db, -6.5)
+                    self.assertEqual(actual.values.threshold_db, -6.0)
                     reads = [(0x27, (block,)) for block in blocks]
                     self.assertEqual(peer.dsp.requests[start:], [*reads, (0x3F, (index, *encoded)), *reads])
 

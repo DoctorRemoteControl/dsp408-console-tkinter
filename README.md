@@ -247,8 +247,9 @@ independent channels. Select a band
 to set its frequency, Q, gain, filter type and bypass. The app rereads the
 band before saving so an external change can be reviewed. It then checks the
 complete band record and its bypass bit after the DSP acknowledges the write.
-Q values are displayed using a formula. Saving other fields preserves the
-DSP's original Q selector when the displayed Q is left unchanged.
+PEQ gain is stored in tenths of a dB. The editor truncates the signed input toward zero,
+so −3.19 dB writes −3.1 dB. The displayed Q comes from a formula. Editing
+other fields preserves the original selector when the displayed Q stays the same.
 
 Open **Common → Matrix** to see the physical inputs feeding each output and
 their crosspoint gains. On LAN, select an output to apply its complete
@@ -263,7 +264,8 @@ checks it again after the ACK.
 Open **Dynamics → Gate** to view threshold, attack, release and hold for
 InA through InD on DSP408 V0104 and FIR408 V0113P. The app reads the
 records on demand. Over LAN and direct USB, it checks the complete record before
-writing and verifies it after the ACK. Threshold uses 0.5 dB steps.
+writing and verifies it after the ACK. Gate, compressor and limiter thresholds
+use 0.5 dB steps toward zero. For example, a −6.26 dB threshold reads back as −6.0 dB.
 Stored release and hold times below 10 ms are displayed as reported.
 Set both times to at least 10 ms to apply an edit.
 

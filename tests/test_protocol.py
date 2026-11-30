@@ -9,6 +9,8 @@ from dsp408_controller.protocol import (
     decode_meters,
     decode_settings,
     encode_frame,
+    gain_from_word,
+    gain_word,
     identify,
     required_blocks,
 )
@@ -29,6 +31,14 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(identify(b"FIR408 V0113P"), "FIR408 V0113P")
         with self.assertRaises(DspError):
             identify(b"FIR408 V0113")
+
+    def test_channel_gain_selects_nearest_with_ties_toward_higher_gain(self):
+        for entered, raw in ((-20.9, 78), (-20.25, 80), (-19.85, 82), (-15.95, 121),
+                             (-15.950000000000001, 120), (0.05, 281), (11.95, 400)):
+            with self.subTest(entered=entered):
+                self.assertEqual(gain_word(entered), raw)
+        for raw in range(401):
+            self.assertEqual(gain_word(gain_from_word(raw)), raw)
 
     def test_configuration_uses_the_firmware_specific_gain_and_mute_offsets(self):
         for firmware, gain_offset, mute_offset in (

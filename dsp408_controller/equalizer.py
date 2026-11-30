@@ -138,6 +138,7 @@ def compact_peq_expected(before: bytes, band: int, target: PeqBand) -> bytes:
 
 
 def encode_peq_band(values: PeqValues, baseline: PeqBand, *, compact: bool = False) -> PeqBand:
+    """Encode one band. The compact keyword is accepted for compatibility with older clients."""
     if (type(values.gain_db) not in (int, float) or not -12 <= values.gain_db <= 12
             or type(values.q) not in (int, float) or not MIN_Q <= values.q <= MAX_Q
             or values.filter_type not in FILTER_TYPES or type(values.bypassed) is not bool):
@@ -146,13 +147,8 @@ def encode_peq_band(values: PeqValues, baseline: PeqBand, *, compact: bool = Fal
         frequency = baseline.frequency_raw
     else:
         frequency = crossover_frequency_word(values.frequency_hz)
-    if compact:
-        # The compact editor truncates the signed tenths before adding the offset.
-        gain = int(values.gain_db * 10) + 120
-    else:
-        gain_position = (values.gain_db + 12) * 10
-        gain = int(gain_position)
-        gain += gain_position - gain >= 0.5
+    # Both full-size editors and the compact editors truncate signed tenths before applying the bias.
+    gain = int(values.gain_db * 10) + 120
     q = baseline.q_raw
     if values.q != baseline.q:
         position = log(MAX_Q / values.q) / log(Q_STEP)

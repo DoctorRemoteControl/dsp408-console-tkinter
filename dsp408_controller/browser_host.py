@@ -6,6 +6,7 @@ with a revision. Edits use those records as the baseline for DspSession's device
 
 from contextlib import ExitStack
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_FLOOR
 from hashlib import sha256
 import secrets
 import sys
@@ -33,6 +34,39 @@ def toggle(value, off="off", on="on"):
     if value not in (off, on):
         raise HostError("Invalid switch value")
     return value == on
+
+
+def decimal_parameter(value):
+    if type(value) not in (str, int, float):
+        raise HostError("Expected a number")
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        raise HostError("Expected a number") from None
+    if not number.is_finite():
+        raise HostError("Expected a finite number")
+    return number
+
+
+def db_value(value, minimum, maximum, *, channel_gain=False):
+    db = decimal_parameter(value)
+    if not minimum <= db <= maximum:
+        raise HostError(f"Expected a dB value between {minimum} and {maximum}")
+    if isinstance(value, str):
+        if channel_gain:
+            # All channel fader midpoints fall on exact hundredths. Preserve their lower side.
+            db = db.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        else:
+            # Text controls use the first decimal before selecting a tenth or half-dB position.
+            db = db.quantize(Decimal("0.1"), rounding=ROUND_DOWN)
+    return float(db)
+
+
+def whole_number(value):
+    number = decimal_parameter(value)
+    if not 0 <= number <= 65535 or number != number.to_integral_value():
+        raise HostError("Expected an unsigned whole number")
+    return int(number)
 
 
 def checked(result):
@@ -444,6 +478,8 @@ class BrowserHost:
                     value = toggle(v, "normal", "inverted")
                 elif op == "mute":
                     value = toggle(v)
+                elif op == "gain":
+                    value = db_value(v, -60, 12, channel_gain=True)
                 else:
                     value = float(v)
                 try:
@@ -501,7 +537,7 @@ class BrowserHost:
             band = int(v) - 1
             if not 0 <= band < len(baseline):
                 raise HostError("Invalid EQ band")
-            values = PeqValues(float(args[0]), float(args[2]), float(args[1]), args[3], toggle(args[4]))
+            values = PeqValues(float(args[0]), db_value(args[2], -12, 12), float(args[1]), args[3], toggle(args[4]))
             checked(s.set_peq(index, band, values, baseline[band]))
         elif op == "fir-mode":
             checked(s.set_fir_mode(index, v, baseline))
@@ -512,22 +548,22 @@ class BrowserHost:
             mask = sum(1 << inputs.index(m) for m in members)
             checked(s.set_route(index, mask, baseline[c]))
         elif op == "matrix-gain":
-            checked(s.set_matrix_gain(index, inputs.index(v), float(args[0]), baseline[c]))
+            checked(s.set_matrix_gain(index, inputs.index(v), db_value(args[0], -60, 0), baseline[c]))
         elif op == "gate":
-            values = GateValues(float(v), int(args[0]), int(args[1]), int(args[2]))
+            values = GateValues(db_value(v, -90, 0), *map(whole_number, args[:3]))
             checked(s.set_gate(index, values, baseline[c]))
         elif op == "limiter":
             if self.firmware == FIR_FIRMWARE:
-                ratio, attack, release, knee = map(int, args[:4])
+                ratio, attack, release, knee = map(whole_number, args[:4])
             else:
                 # The fixed-ratio editor omits the ratio field.
-                attack, release, knee = map(int, args[:3])
+                attack, release, knee = map(whole_number, args[:3])
                 ratio = None
-            checked(s.set_limiter(index, LimiterValues(float(v), ratio, attack, release, knee), baseline[c]))
+            checked(s.set_limiter(index, LimiterValues(db_value(v, -90, 20), ratio, attack, release, knee), baseline[c]))
         elif op.endswith("-compressor"):
             values = CompressorValues(
-                float(v),
-                *map(int, args[:4]),
+                db_value(v, -90, 20),
+                *map(whole_number, args[:4]),
                 float(args[4]) if args[4] is not None else None,
                 int(args[5]) if args[5] is not None else None,
             )

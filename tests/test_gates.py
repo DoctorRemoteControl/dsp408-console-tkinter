@@ -12,7 +12,7 @@ PROFILES = (
     ("DSP408 V0104", 140, (0, 3, 6, 8, 9)),
     ("FIR408 V0113P", 138, (0, 3, 6, 8)),
 )
-UPDATE = GateValues(-65.25, 999, 3000, 999)
+UPDATE = GateValues(-65.49, 999, 3000, 999)
 ENCODED = pack("<4H", 998, 2999, 998, 50)
 
 

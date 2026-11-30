@@ -4,11 +4,16 @@ from unittest.mock import patch
 
 from dsp408_controller.links import TcpLink
 from dsp408_controller.protocol import DspError
+from dsp408_controller.routing import matrix_gain_word
 from dsp408_controller.session import DspSession
 from tests.test_session import LoopbackDsp, SimulatedUsb
 
 
 class MatrixTests(unittest.TestCase):
+    def test_matrix_fine_steps_follow_the_first_decimal_digit(self):
+        for db, raw in ((-0.8999999999999999, 272), (-0.9, 271), (-20.9, 79)):
+            self.assertEqual(matrix_gain_word("FIR408 V0113P", db), raw)
+
     def test_usb_reads_complete_matrix_on_demand_with_unique_blocks(self):
         for firmware, word, expected in (
             ("DSP408 V0104", 0xAA85, (11, 13, 15, 16, 17, 18, 20, 22, 24, 26)),

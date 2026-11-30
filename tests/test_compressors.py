@@ -39,8 +39,8 @@ class CompressorTests(unittest.TestCase):
 
     def test_complete_profile_specific_write_and_exact_readback(self):
         for firmware, address, index, record, edit, expected, blocks in (
-            (CLASSIC, 1382, 11, CLASSIC_RECORD, CLASSIC_EDIT, pack("<5H", 7, 998, 2999, 12, 167), (27,)),
-            (FIR, 542, 3, FIR_RECORD, FIR_EDIT, pack("<6HBB", 7, 998, 2999, 12, 167, 170, 0xA5, 9), (10, 11)),
+            (CLASSIC, 1382, 11, CLASSIC_RECORD, CLASSIC_EDIT, pack("<5H", 7, 998, 2999, 12, 168), (27,)),
+            (FIR, 542, 3, FIR_RECORD, FIR_EDIT, pack("<6HBB", 7, 998, 2999, 12, 168, 170, 0xA5, 9), (10, 11)),
         ):
             with (self.subTest(firmware=firmware), LoopbackDsp(firmware) as peer,
                   TcpLink.open(*peer.server_address) as link):
@@ -96,7 +96,7 @@ class CompressorTests(unittest.TestCase):
 
             with patch.object(peer.dsp, "respond", side_effect=change_context):
                 status, actual = session.set_compressor(3, FIR_EDIT, before)
-            self.assertEqual((status, actual.context, actual.values.threshold_db), ("mismatch", 0xB4, -6.5))
+            self.assertEqual((status, actual.context, actual.values.threshold_db), ("mismatch", 0xB4, -6.0))
             self.assertEqual(sum(command == 0x30 for command, _ in peer.dsp.requests), 1)
 
     def test_invalid_model_channel_and_values_send_no_write(self):

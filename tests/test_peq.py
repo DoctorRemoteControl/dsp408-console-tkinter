@@ -29,7 +29,15 @@ class PeqTests(unittest.TestCase):
         ):
             actual = encode_peq_band(PeqValues(hz, 0, q, "peak", False), before)
             self.assertEqual((actual.frequency_raw, actual.q_raw), (hz_raw, q_raw))
-        self.assertEqual(encode_peq_band(PeqValues(1000, -11.55, 3, "peak", False), before).gain_raw, 4)
+
+    def test_typed_peq_gain_selects_signed_tenths_and_readback_round_trips(self):
+        before = PeqBand(120, 170, 35, 0, False)
+        for entered, raw in ((-11.55, 5), (-3.19, 89), (-0.09, 120), (0.09, 120), (3.19, 151)):
+            with self.subTest(entered=entered):
+                self.assertEqual(encode_peq_band(PeqValues(1000, entered, 3, "peak", False), before).gain_raw, raw)
+        for raw in range(241):
+            band = PeqBand(raw, 170, 35, 0, False)
+            self.assertEqual(encode_peq_band(PeqValues(1000, band.gain_db, 3, "peak", False), band).gain_raw, raw)
 
     def test_selected_channel_is_read_on_demand_over_usb(self):
         for firmware, mask, base, blocks in (
@@ -54,7 +62,7 @@ class PeqTests(unittest.TestCase):
             with TcpLink.open(*peer.server_address) as link:
                 session = DspSession(link)
                 baseline = session.read_peq(0)[3]
-                target = PeqValues(8000, -3.14, 1.2, "low-shelf", False)
+                target = PeqValues(8000, -3.19, 1.2, "low-shelf", False)
                 status, band = session.set_peq(0, 3, target, baseline)
                 self.assertEqual(status, "verified")
                 self.assertEqual((band.gain_db, band.q_raw, band.filter_type, band.bypassed),

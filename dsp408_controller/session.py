@@ -1195,7 +1195,7 @@ class DspSession:
             raise DspError("invalid_peq_band")
         if not isinstance(baseline, PeqBand):
             raise DspError("unknown_setting", CHANNELS[index])
-        target = encode_peq_band(values, baseline, compact=compact)
+        target = encode_peq_band(values, baseline)
         if compact:
             return self._set_compact_peq(index, band, target, baseline)
         blocks = peq_blocks(self.firmware, index, band)

@@ -69,14 +69,17 @@ class CompactDynamicsTests(unittest.TestCase):
                     limit = session.read_limiters()[-1]
                     index = outputs + 3
                     self.assertFalse(session.read_meters()[-1].panel_limit)
-                    status, _ = session.set_gate(1, GateValues(-51.5, 5, 110, 45), gate)
+                    status, gate = session.set_gate(1, GateValues(-51.99, 5, 110, 45), gate)
+                    self.assertEqual(gate.values.threshold_db, -51.5)
                     self.assertEqual(status, "verified")
-                    status, comp = session.set_compressor(index, CompressorValues(-4.5, 3, 15, 125, 5, None, None), comp)
+                    status, comp = session.set_compressor(index, CompressorValues(4.89, 3, 15, 125, 5, None, None), comp)
+                    self.assertEqual(comp.values.threshold_db, 4.5)
                     self.assertEqual(status, "verified")
                     self.assertTrue(session.read_meters()[-1].panel_limit)
                     self.assertEqual(session.set_limiter(index, LimiterValues(-3.5, None, 20, 210, 6), limit)[0], "stale")
                     limit = session.read_limiters()[-1]
-                    status, limit = session.set_limiter(index, LimiterValues(-3.5, None, 20, 210, 6), limit)
+                    status, limit = session.set_limiter(index, LimiterValues(-3.89, None, 20, 210, 6), limit)
+                    self.assertEqual(limit.values.threshold_db, -3.5)
                     self.assertEqual(status, "verified")
                     self.assertIsNone(limit.values.ratio)
                     comp = session.read_compressors()[-1]
@@ -95,7 +98,7 @@ class CompactDynamicsTests(unittest.TestCase):
                 sent = [(cmd, args) for cmd, args in peer.dsp.requests if cmd in (0x30, 0x3E, 0x3F)]
                 self.assertEqual(sent, [
                     (0x3E, (1, *words(4, 109, 44, 77))),
-                    (0x30, (outputs + 1, *words(3, 14, 124, 5, 171))),
+                    (0x30, (outputs + 1, *words(3, 14, 124, 5, 189))),
                     (0x3F, (outputs + 1, *words(19, 209, 6, 173))),
                     (0x30, (outputs + 1, *words(0, 14, 124, 5, 171))),
                     (0x3F, (outputs + 1, *words(19, 209, 6, 220))),

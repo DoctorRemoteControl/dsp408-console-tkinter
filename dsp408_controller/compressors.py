@@ -1,14 +1,13 @@
 """Classic output and FIR input compressor records."""
 
 from dataclasses import dataclass, replace
-from decimal import Decimal
 from struct import Struct
 
 from .limiters import RATIO_LABELS, limiter_indices
 from .protocol import (
     BLOCK_SIZE, CLASSIC_OUTPUT_COMPRESSOR_ADDRESS, CLASSIC_OUTPUT_RECORD_STRIDE,
     COMPACT_METER_LAYOUTS, COMPACT_OUTPUT_DYNAMICS_SIZE, FIR_FIRMWARE, FIRST_OUTPUT, DspError,
-    _read_field, compact_output_dynamics_address, crossover_frequency_word, frequency_hz,
+    _read_field, compact_output_dynamics_address, crossover_frequency_word, frequency_hz, threshold_word,
 )
 
 CLASSIC_RECORD = Struct("<5H")
@@ -101,7 +100,7 @@ def encode_compressor(firmware: str, values: CompressorValues, baseline: Compres
             or type(values.release_ms) is not int or not 10 <= values.release_ms <= 3000
             or type(values.knee_db) is not int or not 0 <= values.knee_db <= 12):
         raise DspError("invalid_compressor")
-    threshold = int((Decimal(str(values.threshold_db)) + 90) * 2 + Decimal("0.5"))
+    threshold = threshold_word(values.threshold_db)
     words = (values.ratio, values.attack_ms - 1, values.release_ms - 1, values.knee_db, threshold)
     if firmware != FIR_FIRMWARE:
         if values.frequency_hz is not None or values.type_index is not None:

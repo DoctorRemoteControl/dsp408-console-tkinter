@@ -1,13 +1,12 @@
 """Output limiter records for classic DSP408 and FIR408."""
 
 from dataclasses import dataclass
-from decimal import Decimal
 from struct import pack, unpack
 
 from .protocol import (
     BLOCK_SIZE, CHANNELS, CLASSIC_OUTPUT_LIMITER_ADDRESS, CLASSIC_OUTPUT_RECORD_STRIDE,
     COMPACT_METER_LAYOUTS, COMPACT_OUTPUT_DYNAMICS_SIZE, FIR_FIRMWARE, FIRST_OUTPUT,
-    DspError, _read_field, compact_output_dynamics_address,
+    DspError, _read_field, compact_output_dynamics_address, threshold_word,
 )
 
 RATIO_LABELS = ("1:1.0", "1:1.1", "1:1.3", "1:1.5", "1:1.7", "1:2.0", "1:2.5", "1:3.0",
@@ -103,5 +102,5 @@ def encode_limiter(firmware: str, values: LimiterValues) -> LimiterState:
             or type(values.knee_db) not in (float, int) or not 0 <= values.knee_db <= 12
             or (fir and int(values.knee_db) != values.knee_db)):
         raise DspError("invalid_limiter")
-    threshold = int((Decimal(str(values.threshold_db)) + 90) * 2 + Decimal("0.5"))
+    threshold = threshold_word(values.threshold_db)
     return LimiterState(ratio, values.attack_ms - 1, values.release_ms - 1, int(values.knee_db), threshold)

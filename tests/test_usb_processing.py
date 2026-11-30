@@ -278,7 +278,7 @@ class UsbProcessingTests(unittest.TestCase):
                     self.assertEqual(row["threshold_db"], float(args[0]))
                 peq = host.read("peq-json", {"channel": "Out6"})
                 self.assertTrue(host.write("peq", dict(channel="Out6", value="1", arg1="1000", arg2="1.0",
-                                     arg3="-3", arg4="peak", arg5="on", settings_version=peq["settings_version"]))["ok"])
+                                     arg3="-3.09", arg4="peak", arg5="on", settings_version=peq["settings_version"]))["ok"])
                 self.assertEqual(host.read("peq-json", {"channel": "Out6"})["bands"][0]["gain_db"], -3)
                 self.assertNotIn("--set-route", caps)
                 if not fir:

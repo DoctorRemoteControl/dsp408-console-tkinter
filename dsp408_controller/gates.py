@@ -1,10 +1,9 @@
 """Input gate records for DSP408 and FIR408."""
 
 from dataclasses import dataclass
-from decimal import Decimal
 from struct import Struct
 
-from .protocol import BLOCK_SIZE, COMPACT_METER_LAYOUTS, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field
+from .protocol import BLOCK_SIZE, COMPACT_METER_LAYOUTS, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field, threshold_word
 
 GATE_RECORD = Struct("<4H")
 
@@ -69,5 +68,5 @@ def encode_gate(values: GateValues) -> GateState:
             or type(values.release_ms) is not int or not 10 <= values.release_ms <= 3000
             or type(values.hold_ms) is not int or not 10 <= values.hold_ms <= 999):
         raise DspError("invalid_gate")
-    threshold = int((Decimal(str(values.threshold_db)) + 90) * 2 + Decimal("0.5"))
+    threshold = threshold_word(values.threshold_db)
     return GateState(values.attack_ms - 1, values.release_ms - 1, values.hold_ms - 1, threshold)

@@ -152,6 +152,20 @@ class BrowserHostTests(unittest.TestCase):
         body.update({f"arg{i}": str(arg) for i, arg in enumerate(args, 1)})
         return self.host.write(operation, body)
 
+    def test_invalid_json_db_inputs_do_not_send_a_write(self):
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            peer.dsp.config_overrides[658] = pack("<5H", 15, 49, 499, 0, 220)
+            self.connect_peer(peer)
+            for key, bad_value in (("value", True), ("value", "nan"), ("arg4", 3.2), ("arg4", "3.00000000000000001"), ("arg4", True)):
+                with self.subTest(key=key, value=bad_value):
+                    version = self.host.read("limiters-json", {})["settings_version"]
+                    body = dict(channel="Out1", value="-3", arg1=15, arg2=10, arg3=100, arg4=2,
+                                settings_version=version)
+                    body[key] = bad_value
+                    with self.assertRaises(HostError):
+                        self.host.write("limiter", body)
+                    self.assertFalse(peer.dsp.received_write)
+
     def test_processing_edits_read_back_native_records_with_operation_versions(self):
         from struct import pack
         from tests.test_compressors import FIR_RECORD
@@ -177,7 +191,7 @@ class BrowserHostTests(unittest.TestCase):
             self.connect_peer(peer)
             self.assertEqual(self.edit("channel-status", "name", "Out8", "Hall")["readback"]["name"], "Hall")
             self.assertTrue(
-                self.edit("peq-json", "peq", "InA", "4", 8000, 1.2, -3.14, "low-shelf", "off", scoped=True)[
+                self.edit("peq-json", "peq", "InA", "4", 8000, 1.2, -3.19, "low-shelf", "off", scoped=True)[
                     "ok"
                 ]
             )
@@ -187,12 +201,21 @@ class BrowserHostTests(unittest.TestCase):
             route = self.host.read("matrix-json", {})["outputs"][2]["inputs"]
             self.assertEqual([r["channel"] for r in route if r["enabled"]], ["InA", "InD"])
             self.assertEqual(route[3]["gain_db"], -6.2)
+            almost = "-0.89999999999999999999999999999999999"
+            self.edit("matrix-json", "matrix-gain", "Out3", "InD", almost)
+            self.assertEqual(self.host.read("matrix-json", {})["outputs"][2]["inputs"][3]["gain_db"], -0.8)
+            self.edit("peq-json", "peq", "InA", "4", 8000, 1.2, almost, "low-shelf", "off", scoped=True)
+            self.assertEqual(self.host.read("peq-json", {"channel": "InA"})["bands"][3]["gain_db"], -0.8)
+            self.edit("channel-status", "gain", "Out8", "-15.950000000000000000001")
+            self.assertEqual(self.host.read("channel-status", {})["channels"][-1]["gain_db"], -16.0)
             self.edit("gates-json", "gate", "InA", "-25.5", 101, 400, 50)
             self.edit("input-compressors-json", "input-compressor", "InD", "-6.26", 7, 999, 3000, 12, 1000, 9)
-            self.edit("limiters-json", "limiter", "Out1", "-6.5", 15, 10, 100, 0)
+            self.edit("limiters-json", "limiter", "Out1", "6.49999999999999999999999999999999999", 15, 10, 100, 0)
             self.assertEqual(self.host.read("gates-json", {})["inputs"][0]["hold_ms"], 50)
             self.assertEqual(self.host.read("input-compressors-json", {})["inputs"][3]["type"], 9)
-            self.assertEqual(self.host.read("limiters-json", {})["outputs"][0]["attack_ms"], 10)
+            self.assertEqual(self.host.read("limiters-json", {})["outputs"][0]["threshold_db"], 6.0)
+            self.edit("limiters-json", "limiter", "Out1", "6.0", 15, 10, 100, "3.0")
+            self.assertEqual(self.host.read("limiters-json", {})["outputs"][0]["knee_db"], 3)
             self.edit("fir-mode-json", "fir-mode", "Out8", "fir", scoped=True)
             self.edit("fir-json", "fir-generator", "Out8", "lowpass", "0x02", 1000, 1000, 1024)
             self.assertEqual(self.host.read("fir-mode-json", dict(channel="Out8"))["mode"], "fir")
