@@ -88,6 +88,15 @@ class ProtocolTests(unittest.TestCase):
         self.assertFalse(fir_meters[1].clip)
         self.assertFalse(fir_meters[2].clip)
 
+    def test_fir_editor_scale_keeps_the_original_relative_scale(self):
+        payload = bytearray.fromhex("01 00 2B 40 00 3F 00 ED FF 21 80 7F 00") + bytes(33)
+        for firmware in ("FIR408 V0113P", "FIR408 V0115P"):
+            half, silence, invalid = decode_meters(firmware, payload)[:3]
+            self.assertAlmostEqual(half.editor_level_db, -6.020599913, places=7)
+            self.assertEqual(silence.editor_level_db, -140)
+            self.assertIsNone(invalid.editor_level_db)
+            self.assertAlmostEqual(half.level_db, 34.48 if firmware.endswith("113P") else -6.02, places=2)
+
     def test_fir_meter_clip_uses_each_firmwares_valid_samples_and_evidence_bounds(self):
         for firmware in ("FIR408 V0113P", "FIR408 V0115P"):
             measured = firmware == "FIR408 V0113P"

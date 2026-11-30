@@ -54,7 +54,9 @@ class BrowserHostTests(unittest.TestCase):
             address, port = peer.server_address
             self.host.connect(dict(transport="tcp", address=address, port=port))
             before = datetime.now(UTC)
-            meter_time = datetime.fromisoformat(self.host.read("meters", {})["recorded_at"])
+            meters = self.host.read("meters", {})
+            self.assertIn("editor_level_db", meters["channels"][0])
+            meter_time = datetime.fromisoformat(meters["recorded_at"])
             self.assertGreaterEqual(meter_time, before)
             self.assertLessEqual(meter_time, datetime.now(UTC))
             desc = self.host.describe()

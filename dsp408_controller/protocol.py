@@ -169,6 +169,7 @@ class Meter:
     compressor: bool | None = None
     panel_limit: bool | None = None
     output_dynamics_raw: bool | None = None
+    editor_level_db: float | None = None
 
 
 def checksum(data: bytes) -> int:
@@ -575,7 +576,7 @@ def decode_mini_meters(
                 activity = ratio[0] != 0 if ratio is not None else None
             else:
                 activity = False
-        meters.append(Meter(level, panel_limit=activity, output_dynamics_raw=raw_activity))
+        meters.append(Meter(level, panel_limit=activity, output_dynamics_raw=raw_activity, editor_level_db=level))
     signal, clip = data[29:31]
     return tuple(meters), (bool(signal) if signal <= 1 else None, bool(clip) if clip <= 1 else None)
 
@@ -596,21 +597,23 @@ def decode_meters(
         # The editor restores 0xBBAACC00 from the three transmitted bytes.
         packed = bytes((high, low, fraction, 0))
         packed_word = int.from_bytes(packed, "big")
-        level = clip = None
+        level = editor_level = clip = None
         if not classic and high == 0xFF:
-            level, clip = (-60.0 if firmware == FIR_FIRMWARE else -140.0), False
-        elif firmware == FIR_FIRMWARE:
-            if packed_word < 0x7F800000:
+            editor_level, clip = -140.0, False
+            level = -60.0 if firmware == FIR_FIRMWARE else editor_level
+        elif packed_word < 0x7F800000 or (classic and packed_word == 0x80000000):
+            amplitude, = unpack(">f", packed)
+            editor_level = 20 * log10(amplitude or 1e-7)
+            if firmware == FIR_FIRMWARE:
                 level = max(-60.0, (raw + fraction / 256 - 15397.5257354183) / 21.1860578791)
                 off, on = FIR_V0113P_CLIP_BOUNDS[index]
                 if packed_word <= off or packed_word >= on:
                     clip = packed_word >= on
-        elif packed_word < 0x7F800000 or (classic and packed_word == 0x80000000):
-            amplitude, = unpack(">f", packed)
-            level = 20 * log10(amplitude or 1e-7)
-            clip_word = CLASSIC_INPUT_CLIP_WORD if index < FIRST_OUTPUT else CLASSIC_OUTPUT_CLIP_WORD
-            if packed_word != clip_word:
-                clip = amplitude > 0 and packed_word > clip_word
+            else:
+                level = editor_level
+                clip_word = CLASSIC_INPUT_CLIP_WORD if index < FIRST_OUTPUT else CLASSIC_OUTPUT_CLIP_WORD
+                if packed_word != clip_word:
+                    clip = amplitude > 0 and packed_word > clip_word
         limiter = compressor = panel_limit = None
         if index >= FIRST_OUTPUT:
             mask = 1 << (index - FIRST_OUTPUT)
@@ -618,5 +621,5 @@ def decode_meters(
             if classic:
                 compressor = bool(data[40] & mask)
                 panel_limit = _classic_panel_limit(firmware, index, compressor, limiter, configuration)
-        meters.append(Meter(level, clip, limiter, compressor, panel_limit))
+        meters.append(Meter(level, clip, limiter, compressor, panel_limit, editor_level_db=editor_level))
     return tuple(meters)

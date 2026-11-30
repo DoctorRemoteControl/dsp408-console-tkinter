@@ -217,6 +217,7 @@ class BrowserHost:
             row = dict(
                 id=c,
                 level_db=m.level_db if m else None,
+                editor_level_db=m.editor_level_db if m else None,
                 clip=m.clip if m else None,
                 limiter_active=m.limiter if m else None,
             )
