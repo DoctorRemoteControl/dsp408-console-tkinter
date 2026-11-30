@@ -102,6 +102,13 @@ class ConsoleServer(ThreadingHTTPServer):
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):
+    def handle(self):
+        # Closing a tab can interrupt either the request body or the response.
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
     def log_message(self, format, *args):
         pass
 
@@ -165,7 +172,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict) or not self.path.startswith("/host/"):
                 raise HostError("Invalid local service request")
-            result = self.server.dispatch(self.path.removeprefix("/host/"), payload)
+            try:
+                result = self.server.dispatch(self.path.removeprefix("/host/"), payload)
+            except OSError as exc:
+                self.reply(502, dict(error=str(exc)))
+                return
             self.reply(200, result)
         except HostError as exc:
             self.reply(exc.status, dict(error=str(exc), connection_changed=isinstance(exc, ConnectionChanged)))
@@ -174,8 +185,6 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             self.reply(status, dict(error=" · ".join(filter(None, (exc.code, exc.detail)))))
         except (ValueError, TypeError, KeyError, IndexError) as exc:
             self.reply(400, dict(error="Invalid parameter: " + str(exc)))
-        except OSError as exc:
-            self.reply(502, dict(error=str(exc)))
 
     def tab_stream(self, tab):
         # A WebSocket counts a background page without depending on its JS timers.
