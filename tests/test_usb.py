@@ -122,9 +122,14 @@ class UsbTests(unittest.TestCase):
                     elif fault == "no-readback":
                         with self.assertRaisesRegex(DspError, "readback_failed"):
                             session.set_gain(11, -4.5)
+                    elif fault == "mismatch":
+                        with self.assertRaisesRegex(DspError, "scalar_unverified"):
+                            session.set_gain(11, -4.5)
+                        with self.assertRaisesRegex(DspError, "reconnect_required"):
+                            session.read_meters()
                     else:
-                        self.assertEqual(session.set_gain(11, -4.5), fault == "normal")
-                        self.assertEqual(session.settings[11].gain_db, -4.5 if fault == "normal" else -6.0)
+                        self.assertTrue(session.set_gain(11, -4.5))
+                        self.assertEqual(session.settings[11].gain_db, -4.5)
                     expected = [(0x34, (11, 235, 0))]
                     if fault != "no-ack":
                         expected.append((0x27, (28,)))
@@ -136,7 +141,6 @@ class UsbTests(unittest.TestCase):
     def test_fir_usb_channel_edits_read_back_the_dsp_values(self):
         dsp = SimulatedDsp("FIR408 V0113P")
         set_unlinked_fir_crossovers(dsp)
-        set_classic_link_bank(dsp, (152, 290, 428, 566), (1, 2, 4, 8))
         dsp.config_overrides[1344] = pack("<HHBBBB", 100, 214, 0, 13, 24, 36)
         with fir_hid_session(dsp) as session:
             self.assertTrue(session.set_mute(11, False))

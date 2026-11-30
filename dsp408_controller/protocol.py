@@ -244,14 +244,18 @@ def meter_channel_indices(firmware: str) -> tuple[int, ...]:
     return tuple(range(count))
 
 
-def required_blocks(firmware: str) -> tuple[int, ...]:
+def channel_scalar_blocks(firmware: str) -> tuple[int, ...]:
     # Gain, polarity, and delay are consecutive 16-bit words.
-    fields = [(address, DELAY_OFFSET + 2) for address in PROFILES[firmware].gain_addresses]
-    blocks = {MUTE_BLOCK, *crossover_blocks(firmware)}
+    blocks = {MUTE_BLOCK}
+    for address in PROFILES[firmware].gain_addresses:
+        blocks.update((address // BLOCK_SIZE, (address + DELAY_OFFSET + 1) // BLOCK_SIZE))
+    return tuple(sorted(blocks))
+
+
+def required_blocks(firmware: str) -> tuple[int, ...]:
+    blocks = {*channel_scalar_blocks(firmware), *crossover_blocks(firmware)}
     if firmware == CLASSIC_FIRMWARE:
         blocks.update(classic_meter_blocks())
-    for address, size in fields:
-        blocks.update(range(address // BLOCK_SIZE, (address + size - 1) // BLOCK_SIZE + 1))
     return tuple(sorted(blocks))
 
 

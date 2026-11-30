@@ -186,7 +186,7 @@ class BrowserHostTests(unittest.TestCase):
             self.edit("matrix-json", "matrix-gain", "Out3", "InD", -6.29)
             route = self.host.read("matrix-json", {})["outputs"][2]["inputs"]
             self.assertEqual([r["channel"] for r in route if r["enabled"]], ["InA", "InD"])
-            self.assertEqual(route[3]["gain_db"], -6.3)
+            self.assertEqual(route[3]["gain_db"], -6.2)
             self.edit("gates-json", "gate", "InA", "-25.5", 101, 400, 50)
             self.edit("input-compressors-json", "input-compressor", "InD", "-6.26", 7, 999, 3000, 12, 1000, 9)
             self.edit("limiters-json", "limiter", "Out1", "-6.5", 15, 10, 100, 0)

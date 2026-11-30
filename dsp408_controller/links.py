@@ -279,6 +279,10 @@ class HidLink:
         read_or_finish = data in (b"\x00\x01\x01\x14", b"\x00\x01\x01\x12")
         row = (len(data) == 6 and data[:4] == b"\x00\x01\x03\x3b"
                and data[4] < MINI_CHANNEL_COUNT and data[5] <= 0x0F)
+        if row:
+            bit = 1 << (data[4] % FIRST_OUTPUT)
+            mask = data[5]
+            row = mask == 0 or (mask & bit != 0 and mask & (bit - 1) == 0)
         if firmware not in MINI_FIRMWARE or not (read_or_finish or row):
             raise DspError("unsupported_usb_request")
         self._send_report(data, deadline)

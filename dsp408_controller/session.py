@@ -34,12 +34,12 @@ from .protocol import (
     FIR_LINK_READ_ONLY_FIRMWARE, FIR_MODES, FIR_PROFILE, FIRST_OUTPUT, MINI_FIRMWARE, MINI_LAST_BLOCK, MINI_METER_BLOCKS,
     MUTE_BLOCK, POLARITY_OFFSET, PRESET_NAME_SIZE, PROFILES,
     ActivePreset, CrossoverPair, DspError, FirMode, LinkGroup, Meter, Settings,
-    _read_field, channel_link_addresses, classic_meter_blocks, compact_crossover_link_addresses,
+    _read_field, channel_link_addresses, channel_scalar_blocks, classic_meter_blocks, compact_crossover_link_addresses,
     compact_gain_address, compact_mute_address, compact_scalar_blocks,
     crossover_blocks, crossover_frequency_word, crossover_link_addresses, crossover_location,
     decode_active_preset_name, decode_compact_scalars,
     decode_crossover, decode_fir_mode, decode_label, decode_link_bank, decode_meters, decode_mini_meters, decode_settings,
-    delay_word, encode_channel_name, fir_mode_address, gain_from_word, gain_word, identify, is_independent_link_target,
+    delay_word, encode_channel_name, fir_mode_address, gain_word, identify, is_independent_link_target,
     is_meter_only_firmware, is_reply,
     meter_channel_indices, read_channel_name_records, read_word, required_blocks, supports_compact_crossover,
     supports_compact_scalars,
@@ -78,7 +78,8 @@ class DspSession:
         if not link.usb:
             self._wait_for_ready()
         self._query(0x10, matches=lambda data: len(data) == 5)
-        self.firmware = identify(self._query(0x13)[4:])
+        self._wire_identity = self._query(0x13)[4:]
+        self.firmware = identify(self._wire_identity)
         self.active_preset: ActivePreset | None = None
         if self.meter_only:
             mini = self.firmware in MINI_FIRMWARE
@@ -154,6 +155,11 @@ class DspSession:
         self.fir_modes = self._decode_fir_modes()
         return self.fir_modes[index]
 
+    def read_channel_settings(self) -> tuple[Settings, ...]:
+        if self.fir_usb_channel_edits:
+            self._refresh_blocks(channel_scalar_blocks(self.firmware))
+        return self.settings
+
     @property
     def channel_names(self) -> tuple[str | None, ...]:
         return tuple(decode_label(record) if record is not None else None for record in self.channel_name_records)
@@ -187,9 +193,15 @@ class DspSession:
     def _link_edit_layout(self) -> LinkEditLayout:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
-        if not self.link_edit_endpoint or not supports_link_edit(self.firmware, usb=self.link.usb):
+        if not self.link_edits_supported:
             raise DspError("read_only")
         return link_edit_layout(self.firmware)
+
+    @property
+    def link_edits_supported(self) -> bool:
+        if not self.link_edit_endpoint or not supports_link_edit(self.firmware, usb=self.link.usb):
+            return False
+        return not self.link.usb or self._wire_identity == self.firmware.encode("ascii")
 
     @property
     def link_edit_endpoint(self) -> Endpoint | None:
@@ -319,7 +331,7 @@ class DspSession:
     ) -> bytes:
         if self._needs_reconnect:
             raise DspError("reconnect_required")
-        checked_link_edit = (link_edit and supports_link_edit(self.firmware, usb=self.link.usb)
+        checked_link_edit = (link_edit and self.link_edits_supported
                              and (command, len(args)) in ((0x14, 0), (0x3B, 2), (0x12, 0)))
         if command == 0x3B and not checked_link_edit:
             raise DspError("read_only")
@@ -365,7 +377,7 @@ class DspSession:
                       and command in (0x14, 0x22, 0x29)):
                     self.link.send_mini_preset_read(payload, deadline, firmware=self.firmware)
                 elif mini_link_edit:
-                    self.link.send_mini_link_edit(payload, deadline, firmware=self.firmware)
+                    self.link.send_mini_link_edit(payload, deadline, firmware=self._wire_identity.decode("ascii"))
                 else:
                     self.link.send(payload, deadline)
             except TimeoutError as exc:
@@ -502,28 +514,27 @@ class DspSession:
         if type(index) is not int or not 0 <= index < len(CHANNELS):
             raise DspError("invalid_channel")
 
-    def set_gain(self, index: int, value: float) -> bool:
+    def set_gain(self, index: int, value: float, *, reviewed: Settings | None = None) -> bool:
         self._check_channel(index, editing=True, compact_edit=self.compact_scalars, usb_edit=self.fir_usb_channel_edits)
         raw = gain_word(value)
         if self.compact_scalars:
             return self._apply_compact_scalar(index, 0x34, raw)
-        block = PROFILES[self.firmware].gain_addresses[index] // BLOCK_SIZE
-        return self._apply(index, 0x34, tuple(raw.to_bytes(2, "little")), block, "gain_db", gain_from_word(raw))
+        return self._apply_channel_scalar(index, 0x34, raw, "gain_db", reviewed)
 
-    def set_mute(self, index: int, muted: bool) -> bool:
+    def set_mute(self, index: int, muted: bool, *, reviewed: Settings | None = None) -> bool:
         self._check_channel(index, editing=True, compact_edit=self.compact_scalars, usb_edit=self.fir_usb_channel_edits)
         if type(muted) is not bool:
             raise DspError("invalid_mute")
         if self.compact_scalars:
             return self._apply_compact_scalar(index, 0x35, int(muted))
-        return self._apply(index, 0x35, (int(muted),), MUTE_BLOCK, "muted", muted)
+        return self._apply_channel_scalar(index, 0x35, int(muted), "muted", reviewed)
 
-    def set_delay(self, index: int, ms: float) -> bool:
+    def set_delay(self, index: int, ms: float, *, reviewed: Settings | None = None) -> bool:
         self._check_channel(index, editing=True, compact_edit=self.compact_scalars, usb_edit=self.fir_usb_channel_edits)
         raw = delay_word(ms)
         if self.compact_scalars:
             return self._apply_compact_scalar(index, 0x38, raw)
-        return self._write_timing(index, 0x38, "delay_ms", DELAY_OFFSET, raw, 2)
+        return self._apply_channel_scalar(index, 0x38, raw, "delay_ms", reviewed)
 
     def set_channel_name(
         self, index: int, name: str, baseline: bytes,
@@ -551,11 +562,11 @@ class DspSession:
         self.channel_name_records = (*self.channel_name_records[:index], actual, *self.channel_name_records[index + 1:])
         return status
 
-    def set_polarity(self, index: int, inverted: bool) -> bool:
+    def set_polarity(self, index: int, inverted: bool, *, reviewed: Settings | None = None) -> bool:
         self._check_channel(index, editing=True, usb_edit=self.fir_usb_channel_edits)
         if type(inverted) is not bool:
             raise DspError("invalid_polarity")
-        return self._write_timing(index, 0x36, "polarity_inverted", POLARITY_OFFSET, int(inverted), 1)
+        return self._apply_channel_scalar(index, 0x36, int(inverted), "polarity_inverted", reviewed)
 
     def set_fir_mode(
         self, index: int, mode: FirMode, expected_mode: FirMode,
@@ -609,13 +620,6 @@ class DspSession:
             status = "verified" if actual == mode else "mismatch"
         self.fir_modes = (*self.fir_modes[:index], actual, *self.fir_modes[index + 1:])
         return status
-
-    def _write_timing(self, index: int, command: int, field: str, offset: int, raw: int, width: int) -> bool:
-        if getattr(self.settings[index], field) is None:
-            raise DspError("unknown_setting", CHANNELS[index])
-        address = PROFILES[self.firmware].gain_addresses[index] + offset
-        self._write_and_refresh(index, command, tuple(raw.to_bytes(width, "little")), (address // BLOCK_SIZE,))
-        return read_word(address, self._blocks) == raw
 
     def set_crossover(self, index: int, selected_pass: int, hz: float, mode: int, baseline: CrossoverPair) -> bool:
         compact = supports_compact_crossover(self.firmware)
@@ -962,27 +966,35 @@ class DspSession:
     def read_mini_presets(self) -> PresetDirectory:
         if self.firmware not in MINI_FIRMWARE or not self.link.usb:
             raise DspError("read_only")
-        flags = self._read_preset_flags()
-        slots = tuple(self._read_preset_slot(i + 1, flags) for i in range(len(flags)))
-        slot = self._read_active_slot()
-        block = self._read_block(0)
-        return PresetDirectory(ActivePreset(slot, mini_name(block[2:16]).rstrip(" ")), (FACTORY_PRESET, *slots))
+        return self._read_preset_directory()
 
     def read_presets(self) -> PresetDirectory:
         self._check_channel(0)
         if self.link.usb:
             raise DspError("read_only")
+        return self._read_preset_directory()
+
+    def _read_preset_directory(self) -> PresetDirectory:
+        def active_name() -> bytes:
+            block = self._read_blocks((0,))[0]
+            return block[ACTIVE_PRESET_NAME_OFFSET:ACTIVE_PRESET_NAME_OFFSET + PRESET_NAME_SIZE]
+
         try:
+            slot = self._read_active_slot()
+            name = active_name()
             flags = self._read_preset_flags()
             slots = tuple(self._read_preset_slot(index + 1, flags) for index in range(len(flags)))
-            active = self._read_active_slot()
-            name = decode_active_preset_name(self._read_blocks((0,)))
+            final_name = active_name()
+            final_slot = self._read_active_slot()
         except InterruptedError:
             raise
         except (DspError, OSError):
             self._needs_reconnect = True
             raise
-        return PresetDirectory(ActivePreset(active, name), (FACTORY_PRESET, *slots))
+        if final_slot != slot or final_name != name:
+            raise DspError("preset_changed")
+        label = mini_name(name).rstrip(" ") if self.firmware in MINI_FIRMWARE else decode_label(name)
+        return PresetDirectory(ActivePreset(slot, label), (FACTORY_PRESET, *slots))
 
     def _check_preset_operation(self, baseline: PresetSlot, minimum: int) -> None:
         self._check_channel(0, editing=True)
@@ -1101,7 +1113,9 @@ class DspSession:
         self._check_channel(index, editing=True, compact_edit=compact)
         if index not in matrix_output_indices(self.firmware):
             raise DspError("invalid_matrix_output")
-        if not isinstance(baseline, MatrixRow) or (compact and (baseline.revision is None or len(baseline.gains_raw) != 2)):
+        if (not isinstance(baseline, MatrixRow) or baseline.mask is None
+                or len(baseline.gains_raw) != matrix_input_count(self.firmware)
+                or any(gain > 280 for gain in baseline.gains_raw) or (compact and baseline.revision is None)):
             raise DspError("unknown_setting", CHANNELS[index])
 
     def set_route(
@@ -1262,13 +1276,53 @@ class DspSession:
             raise DspError("scalar_unverified", CHANNELS[index])
         return True
 
-    def _apply(
-        self, index: int, command: int, args: tuple[int, ...], block: int, field: str, expected: float | bool,
+    def _apply_channel_scalar(
+        self, index: int, command: int, raw: int, field: str, reviewed: Settings | None,
     ) -> bool:
-        if getattr(self.settings[index], field) is None:
+        baseline = getattr(reviewed if reviewed is not None else self.settings[index], field)
+        if baseline is None:
             raise DspError("unknown_setting", CHANNELS[index])
+        profile = PROFILES[self.firmware]
+        if command == 0x35:
+            address = MUTE_BLOCK * BLOCK_SIZE + profile.mute_offsets[index >= FIRST_OUTPUT]
+        else:
+            offset = {0x34: 0, 0x36: POLARITY_OFFSET, 0x38: DELAY_OFFSET}[command]
+            address = profile.gain_addresses[index] + offset
+        block, offset = divmod(address, BLOCK_SIZE)
+        args = tuple(raw.to_bytes(1 if command in (0x35, 0x36) else 2, "little"))
+        if self.fir_usb_channel_edits:
+            blocks = tuple(dict.fromkeys((block, *FIR_LINK_LAYOUT.mask_blocks)))
+            try:
+                self._refresh_blocks(blocks)
+            except InterruptedError:
+                raise
+            except (DspError, OSError) as exc:
+                self._needs_reconnect = True
+                raise DspError("reconnect_required", CHANNELS[index]) from exc
+            groups = FIR_LINK_LAYOUT.groups(FIR_LINK_LAYOUT.masks(self._blocks))
+            if None in groups or groups[index].members != (index,):
+                raise DspError("scalar_linked", CHANNELS[index])
+            if getattr(self.settings[index], field) != baseline:
+                raise DspError("scalar_changed", CHANNELS[index])
+
+            expected = {key: self._blocks[key] for key in blocks}
+            target = bytearray(expected[block])
+            if command == 0x35:
+                bit = 1 << (index if index < FIRST_OUTPUT else index - FIRST_OUTPUT)
+                target[offset] = target[offset] | bit if raw else target[offset] & ~bit
+            else:
+                target[offset:offset + 2] = raw.to_bytes(2, "little")
+            expected[block] = bytes(target)
+            self._write_and_refresh(index, command, args, blocks)
+            if any(self._blocks[key] != payload for key, payload in expected.items()):
+                self._needs_reconnect = True
+                raise DspError("scalar_unverified", CHANNELS[index])
+            return True
+
         self._write_and_refresh(index, command, args, (block,))
-        return getattr(self.settings[index], field) == expected
+        if command == 0x35:
+            return self.settings[index].muted == bool(raw)
+        return read_word(address, self._blocks) == raw
 
     def _read_blocks(self, blocks: range | tuple[int, ...]) -> dict[int, bytes]:
         self._check_cancelled()
@@ -1306,8 +1360,8 @@ class DspSession:
         *, selector: int | None = None,
     ) -> None:
         link_addresses = ()
-        if self.usb_processing_edits and command not in (0x31, 0x32, 0x4C):
-            # The crossover and FIR mode setters verify the relevant banks alongside their setting.
+        if self.usb_processing_edits and command in (0x30, 0x33, 0x3E, 0x3F):
+            # Scalars, crossovers and FIR modes verify the banks along with their own settings.
             link_addresses = channel_link_addresses(self.firmware, index)
             link_blocks = tuple(dict.fromkeys(address // BLOCK_SIZE for address in link_addresses))
             try:

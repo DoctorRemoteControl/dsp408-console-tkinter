@@ -6,7 +6,7 @@ from struct import unpack
 
 from .protocol import (
     BLOCK_SIZE, COMPACT_METER_LAYOUTS, FIR_FIRMWARE, FIRST_OUTPUT, DspError, _read_field, gain_from_word,
-    gain_word, meter_channel_indices,
+    meter_channel_indices,
 )
 
 MAX_MASK = 0x0F
@@ -15,16 +15,16 @@ RECORD_SIZE = 10
 
 @dataclass(frozen=True)
 class MatrixRow:
-    mask: int
+    mask: int | None
     gains_raw: tuple[int, ...]
     revision: bytes | None = None
 
     @property
-    def gains_db(self) -> tuple[float, ...]:
-        return tuple(gain_from_word(raw) for raw in self.gains_raw)
+    def gains_db(self) -> tuple[float | None, ...]:
+        return tuple(gain_from_word(raw) if raw <= 280 else None for raw in self.gains_raw)
 
-    def routes_input(self, index: int) -> bool:
-        return bool(self.mask & (1 << index))
+    def routes_input(self, index: int) -> bool | None:
+        return bool(self.mask & (1 << index)) if self.mask is not None else None
 
 
 def supports_compact_matrix(firmware: str) -> bool:
@@ -66,22 +66,18 @@ def decode_matrix_row(firmware: str, output: int, blocks: dict[int, bytes]) -> M
         return None
     if supports_compact_matrix(firmware):
         route, gain_a, gain_b = unpack("<3H", record)
-        if route > 3 or max(gain_a, gain_b) > 280:
-            return None
-        return MatrixRow(route, (gain_a, gain_b), record)
+        return MatrixRow(route if route <= 3 else None, (gain_a, gain_b), record)
     route, *gains = unpack("<5H", record)
-    # FIR has one route byte and padding. V0104 assigns only the low four bits.
-    if (firmware == FIR_FIRMWARE and (route & 0xFF) > MAX_MASK) or max(gains) > 280:
-        return None
+    # FIR stores a route word. Classic assigns only its low four bits.
+    if firmware == FIR_FIRMWARE and route > MAX_MASK:
+        return MatrixRow(None, tuple(gains), record)
     return MatrixRow(route & MAX_MASK, tuple(gains))
 
 
 def matrix_gain_word(firmware: str, db: float) -> int:
     if type(db) not in (int, float) or not -60 <= db <= 0:
         raise DspError("invalid_matrix_gain")
-    if firmware == FIR_FIRMWARE:
-        return gain_word(db)
-    # The V0104 editor truncates tenths, including the coarse steps below -20 dB.
+    # Matrix editors truncate tenths, including the coarse half-decibel steps below -20 dB.
     tenths = int(Decimal(str(db)) * 10)
     position = int((tenths + 200) / 5) - 200 if tenths < -200 else tenths
     return position + 280

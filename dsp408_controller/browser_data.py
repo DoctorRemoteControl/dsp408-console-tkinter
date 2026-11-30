@@ -3,7 +3,6 @@
 from dataclasses import asdict
 
 from .fir_generator import GENERATOR_OUTPUTS
-from .link_groups import supports_link_edit
 from .protocol import (
     CHANNELS,
     CHANNEL_LINK_FIRMWARES,
@@ -96,7 +95,7 @@ def features(firmware, session):
             reads["test-tone"] = channels
         if supports_test_tone_write(firmware, usb=not lan):
             actions += ["test-tone-source", "test-tone-sine"]
-    if session and session.link_edit_endpoint and supports_link_edit(firmware, usb=session.link.usb):
+    if session and session.link_edits_supported:
         reads["link-edit-capabilities"] = channels
         actions += ["link-edit-preview", "link-edit-apply", "link-edit-discard"]
     return inputs, outputs, reads, writes, actions
@@ -111,12 +110,15 @@ def write_targets(session, writes):
                         "limiter", "fir-mode"))
 
     independent = set()
+    unavailable = set()
     if guarded.intersection(writes):
         groups = session.read_link_groups()
+        if session.fir_usb_channel_edits and None in groups:
+            unavailable.update(("gain", "mute", "phase", "delay"))
         independent = {CHANNELS[i] for i, group in enumerate(groups) if group and group.members == (i,)}
 
     return {
-        "--set-" + op: [c for c in channels if c in independent] if op in guarded else channels
+        "--set-" + op: [c for c in channels if c in independent and op not in unavailable] if op in guarded else channels
         for op, channels in writes.items()
     }
 

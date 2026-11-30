@@ -33,6 +33,7 @@ def set_unlinked_classic_crossovers(dsp):
 
 
 def set_unlinked_fir_crossovers(dsp):
+    set_classic_link_bank(dsp, (152, 290, 428, 566), (1, 2, 4, 8))
     set_classic_link_bank(dsp, FIR_OUTPUT_LINKS, (1, 2, 4, 8, 16, 32, 64, 128))
 
 

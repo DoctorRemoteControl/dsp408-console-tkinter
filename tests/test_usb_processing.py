@@ -25,6 +25,94 @@ def independent_dsp(firmware):
 
 
 class UsbProcessingTests(unittest.TestCase):
+    def test_fir_scalar_rejects_an_external_change_and_expires_the_reviewed_revision(self):
+        for op, channel, field, target, address, replacement, expected in (
+            ("gain", "Out8", "gain_db", "-3", 1424, b"\xc8\x00", -8.0),
+            ("mute", "Out8", "muted", "off", 1434, b"\x00", False),
+            ("phase", "InA", "phase", "inverted", 148, b"\x01\x00", "inverted"),
+            ("delay", "InA", "delay_ms", "1", 150, b"\xc0\x00", 2.0),
+        ):
+            dsp = independent_dsp(FIR_FIRMWARE)
+            host = BrowserHost()
+            with (self.subTest(op=op), emulated_hid(dsp) as usb,
+                  patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__")):
+                host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+                version = host.read("channel-status", {})["settings_version"]
+                body = dict(channel=channel, value=target, settings_version=version)
+                dsp.config_overrides[address] = replacement
+                with self.assertRaisesRegex(DspError, "scalar_changed"):
+                    host.write(op, body)
+                # Even if another controller restores the original setting, this rejected draft has expired.
+                del dsp.config_overrides[address]
+                with self.assertRaises(HostError) as stale:
+                    host.write(op, body)
+                self.assertEqual(stale.exception.status, 409)
+                self.assertFalse(dsp.received_write)
+                dsp.config_overrides[address] = replacement
+                fresh = host.read("channel-status", {})
+                row = next(r for r in fresh["channels"] if r["id"] == channel)
+                self.assertEqual(row[field], expected)
+                self.assertNotEqual(fresh["settings_version"], version)
+                host.disconnect()
+
+    def test_fir_channel_status_refreshes_the_reviewed_settings(self):
+        dsp = independent_dsp(FIR_FIRMWARE)
+        host = BrowserHost()
+        with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__"):
+            host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+            before = host.read("channel-status", {})
+            dsp.out8_raw = 200
+            current = host.read("channel-status", {})
+            self.assertEqual(current["channels"][-1]["gain_db"], -8.0)
+            self.assertNotEqual(current["settings_version"], before["settings_version"])
+            with self.assertRaises(HostError) as changed:
+                host.write("gain", dict(channel="Out8", value="-2", settings_version=before["settings_version"]))
+            self.assertEqual(changed.exception.status, 409)
+            self.assertFalse(dsp.received_write)
+            host.disconnect()
+
+    def test_fir_scalar_readback_detects_neighbor_and_opposite_bank_changes(self):
+        for op, channel, target, command, address in (
+            ("gain", "Out8", "-3", 0x34, 1426),  # Out8 polarity
+            ("mute", "Out8", "off", 0x35, 1432),  # input mute bits
+            ("phase", "InA", "inverted", 0x36, 1430),  # opposite bank's last link
+            ("delay", "InA", "1", 0x38, 156),  # name byte in the delay block
+        ):
+            dsp = independent_dsp(FIR_FIRMWARE)
+            host = BrowserHost()
+            with (self.subTest(op=op), emulated_hid(dsp) as usb,
+                  patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__")):
+                host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+                body = dict(channel=channel, value=target,
+                            settings_version=host.read("channel-status", {})["settings_version"])
+                respond = dsp.respond
+                def corrupt(request):
+                    result = respond(request)
+                    if request[3] == command:
+                        dsp.config_overrides[address] = b"\x01"
+                    return result
+                with patch.object(dsp, "respond", side_effect=corrupt), self.assertRaisesRegex(DspError, "scalar_unverified"):
+                    host.write(op, body)
+                with self.assertRaisesRegex(DspError, "reconnect_required"):
+                    host.write(op, body)
+                self.assertEqual(sum(cmd == command for cmd, _ in dsp.requests), 1)
+                host.disconnect()
+
+    def test_invalid_opposite_fir_link_bank_disables_scalar_writes(self):
+        dsp = independent_dsp(FIR_FIRMWARE)
+        dsp.config_overrides[152] = b"\x00\x00"
+        host = BrowserHost()
+        with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__"):
+            host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+            caps = host.read("capabilities", {})["write_channels"]
+            for op in ("gain", "mute", "phase", "delay"):
+                self.assertEqual(caps["--set-" + op], [])
+            with self.assertRaisesRegex(DspError, "scalar_linked"):
+                host.write("gain", dict(channel="Out8", value="-3",
+                           settings_version=host.read("channel-status", {})["settings_version"]))
+            self.assertFalse(dsp.received_write)
+            host.disconnect()
+
     def test_fir_mode_over_hid_reads_live_mode_and_changes_only_the_selected_output(self):
         dsp = independent_dsp(FIR_FIRMWARE)
         host = BrowserHost()

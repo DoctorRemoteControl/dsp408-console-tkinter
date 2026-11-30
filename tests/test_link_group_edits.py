@@ -159,6 +159,31 @@ class LinkGroupEditTests(unittest.TestCase):
                     (0x3B, (4, 1)), (0x3B, (7, 8)), (0x12, ()),
                 ])
 
+    def test_mini_padding_does_not_enable_checked_link_actions(self):
+        from dsp408_controller.browser_host import BrowserHost
+
+        for firmware in MINI_FIRMWARE:
+            for identity in (" " + firmware, firmware + " ", firmware + "\x00"):
+                dsp = LinkEditingDsp(firmware)
+                dsp.firmware = identity
+                host = BrowserHost()
+                with (self.subTest(identity=identity), emulated_hid(dsp) as usb,
+                      patch.object(HidLink, "open", return_value=usb), patch.object(HidLink, "__exit__")):
+                    host.connect({"transport": "usb", "id": "/dev/hidraw-test"})
+                    self.assertFalse(host.read("capabilities", {})["link_edit"])
+                    with self.assertRaisesRegex(DspError, "read_only"):
+                        host.session.plan_link_edit("create", (4, 7))
+                    self.assertFalse(edit_requests(dsp))
+                    host.disconnect()
+
+    def test_mini_hid_rejects_rows_which_cannot_belong_to_the_selected_owner(self):
+        link = HidLink(17)
+        with patch.object(link, "_send_report") as send:
+            for selector, mask in ((1, 1), (5, 3), (0, 2), (7, 12)):
+                with self.subTest(selector=selector, mask=mask), self.assertRaisesRegex(DspError, "unsupported_usb_request"):
+                    link.send_mini_link_edit(bytes((0, 1, 3, 0x3B, selector, mask)), 1, firmware=MINI_FIRMWARE[0])
+            send.assert_not_called()
+
     def test_preview_rejects_mixed_duplicate_linked_or_invalid_banks(self):
         with editing_peer(FIRMWARES[0]) as peer, TcpLink.open(*peer.server_address) as link:
             session = DspSession(link)

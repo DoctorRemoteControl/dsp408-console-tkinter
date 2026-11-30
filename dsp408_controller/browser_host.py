@@ -19,7 +19,7 @@ from .limiters import LimiterValues
 from .link_groups import LinkEditStore
 from .links import HidLink, TcpLink, list_usb_devices
 from .mini_simulation import MiniPresetSimulation
-from .protocol import CHANNELS, CROSSOVER_MODES, FIR_FIRMWARE, MINI_FIRMWARE, uses_classic_meters
+from .protocol import CHANNELS, CROSSOVER_MODES, FIR_FIRMWARE, MINI_FIRMWARE, DspError, uses_classic_meters
 from .session import DspSession
 
 
@@ -146,9 +146,12 @@ class BrowserHost:
             raise HostError("The settings revision changed. Read the settings again.", 409)
         return previous[1]
 
-    def _channel_status(self, mini=None):
+    def _channel_status(self, mini=None, *, refresh=False):
         inputs, outputs, *_ = self._features()
-        state = mini.channels if mini else self.session.settings
+        if mini:
+            state = mini.channels
+        else:
+            state = self.session.read_channel_settings() if refresh else self.session.settings
         names = mini.names if mini else self.session.channel_names
         active = self.simulator.directory().active if self.simulator else self.session.active_preset
         raw_names = names if mini else self.session.channel_name_records
@@ -213,7 +216,7 @@ class BrowserHost:
             result["settings_version"] = status[0] if status else str(self.sequence + 1)
         elif op in ("status", "channel-status"):
             mini = self._mini() if fw in MINI_FIRMWARE else None
-            result = self._channel_status(mini)
+            result = self._channel_status(mini, refresh=True)
             if op == "status":
                 meters = self._meters()
                 result.update({k: v for k, v in meters.items() if k != "channels"})
@@ -435,12 +438,20 @@ class BrowserHost:
                 self.sim_versions[self.firmware] += 1
             elif op == "name":
                 checked(s.set_channel_name(index, v, baseline[1][index]))
-            elif op == "phase":
-                checked(s.set_polarity(index, toggle(v, "normal", "inverted")))
-            elif op == "mute":
-                checked(s.set_mute(index, toggle(v)))
             else:
-                checked((s.set_gain if op == "gain" else s.set_delay)(index, float(v)))
+                setters = {"phase": s.set_polarity, "mute": s.set_mute, "gain": s.set_gain, "delay": s.set_delay}
+                if op == "phase":
+                    value = toggle(v, "normal", "inverted")
+                elif op == "mute":
+                    value = toggle(v)
+                else:
+                    value = float(v)
+                try:
+                    checked(setters[op](index, value, reviewed=baseline[0][index]))
+                except DspError as exc:
+                    if exc.code == "scalar_changed":
+                        self.snapshots.pop("status", None)
+                    raise
             current = self._channel_status(self._mini() if self.simulator else None)
             row = next(r for r in current["channels"] if r["id"] == c)
             return dict(

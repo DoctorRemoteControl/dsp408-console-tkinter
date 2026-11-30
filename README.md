@@ -252,11 +252,13 @@ DSP's original Q selector when the displayed Q is left unchanged.
 
 Open **Common → Matrix** to see the physical inputs feeding each output and
 their crosspoint gains. On LAN, select an output to apply its complete
-input assignment or change the gain of one input (−60 to 0 dB). The DSP408
-V0104 follows the documented editor's truncation. The FIR408 follows the
-OpenWrt controller's nearest-step gain rounding. USB displays the matrix
-in read-only mode on DSP408 V0104 and FIR408 V0113P. The app compares the full row before writing and checks
-the changed value and the other row values after the ACK.
+input assignment or change the gain of one input (−60 to 0 dB). Crosspoint
+gains use the editor’s 0.5 dB steps below −20 dB and 0.1 dB steps above it,
+truncated toward zero. For example, entering −20.9 dB stores −20.5 dB.
+USB displays the matrix in read-only mode on DSP408 V0104 and FIR408 V0113P.
+The matrix shows each known gain even if the route mask or another gain is unknown.
+Editing requires a complete row. The app compares the row before writing and
+checks it again after the ACK.
 
 Open **Dynamics → Gate** to view threshold, attack, release and hold for
 InA through InD on DSP408 V0104 and FIR408 V0113P. The app reads the
@@ -356,6 +358,9 @@ displayed record and channel links, sends the write, waits for the DSP
 acknowledgement and reads back the complete record and link bank.
 
 FIR408 V0113P also supports gain, mute, polarity and delay over USB.
+Each edit requires valid input and output link banks and an independent channel.
+The host rereads the displayed value before sending and checks all bytes in
+the addressed block and link blocks after the acknowledgement.
 Use **Crossovers** to switch an independent output between FIR and IIR
 or edit its IIR filters. Use LAN for routing and hardware preset edits.
 

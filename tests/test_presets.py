@@ -28,8 +28,39 @@ class PresetTests(unittest.TestCase):
                                      [(0, "Default Preset", True), (1, "First?", True), (2, None, False),
                                       (count, "Last saved", True)])
                     self.assertEqual(peer.dsp.requests[start:], [
-                        (0x22, ()), *((0x29, (i,)) for i in range(count)), (0x14, ()), (0x27, (0,)),
+                        (0x14, ()), (0x27, (0,)), (0x22, ()), *((0x29, (i,)) for i in range(count)),
+                        (0x27, (0,)), (0x14, ()),
                     ])
+
+    def test_external_recall_or_rename_during_directory_read_requires_a_fresh_snapshot(self):
+        from tests.test_mini_settings import mini_usb
+
+        for firmware in ("DSP408 V0104", "4x4MINI V010"):
+            for switch_slot in (True, False):
+                with self.subTest(firmware=firmware, switch_slot=switch_slot):
+                    if firmware.startswith("4x4"):
+                        link = mini_usb(firmware)
+                        dsp = link.dsp
+                        session = DspSession(link)
+                        read = session.read_mini_presets
+                    else:
+                        peer = self.enterContext(LoopbackDsp(firmware))
+                        link = self.enterContext(TcpLink.open(*peer.server_address))
+                        dsp = peer.dsp
+                        session = DspSession(link)
+                        read = session.read_presets
+                    respond = dsp.respond
+                    def external_change(request):
+                        result = respond(request)
+                        if request[3:] == b"\x29\x04":
+                            dsp.config_overrides[2] = b"Another".ljust(14, b" ")
+                            if switch_slot:
+                                dsp.active_slot = 2
+                        return result
+                    with patch.object(dsp, "respond", side_effect=external_change), self.assertRaisesRegex(DspError, "preset_changed"):
+                        read()
+                    self.assertEqual(read().active.name, "Another")
+                    self.assertFalse(dsp.received_write)
 
     def test_verified_recall_replaces_all_channel_state_after_ack_and_raw_name_match(self):
         for firmware, count, slot, gain_address in (
@@ -85,7 +116,7 @@ class PresetTests(unittest.TestCase):
                 baseline = session.read_presets().slots[1]
 
                 def partial_send(payload, _deadline):
-                    self.assertEqual(payload[3], 0x22)
+                    self.assertEqual(payload[3], 0x14 if operation == "read" else 0x22)
                     link.socket.sendall(encode_frame(payload)[:4])
                     raise TimeoutError
 
