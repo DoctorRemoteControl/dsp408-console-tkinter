@@ -1,5 +1,5 @@
 {
-  "revision": "a66133c89868bb0ca1d13d96ee343b9e53aab6d4",
+  "revision": "e4d0fff62f5e056729dfe496ed01e6b0b50bd605",
   "sha256": {
     "app.js": "6a9a804247a09cffd951a21a2c5d2880362bc8a74f9d5d0421eee44cc543674d",
     "assistant-chat.js": "7eaa74b39d700ea26c3f3b65fbb71e808bd1c79fcfafd5fa10ea1c56d0547865",
@@ -19,7 +19,7 @@
     "index.html": "e153be9e83a008d2de583f41e01d0ea08c997c41c20e1b502f74aab599facad6",
     "level-leds.js": "768eedb364720991f758c866c557cba9e98a0eb1d0b4b2e980664996dd17de0b",
     "live.html": "d36acd9f53b3e58e5b7d7d686da26a0ed572f1d54bc73ba7239843b3913651eb",
-    "live.js": "560bf7b5180061be7ae627da7e7442eb734292169147e7bc6d638e691958b084",
+    "live.js": "fc7f4bb172af983d6220158b6d2cc076c8c8b10f10e2a1847937d9794c2db642",
     "messages-console.js": "8ff78aa16277e54c8a5662ab18027cf2a23d63733d019b621052859ffce7c56d",
     "messages-settings.js": "3a145d08a7e85e8873b0f817d7e1da463c8877b6687536055df1616d259ebb28",
     "messages-wlan.js": "dba6c44764d872fde9e6d6adf1752219dc68c78ff1db345b0391a6c25a405ec4",
