@@ -111,6 +111,7 @@ CHANNEL_LINK_FIRMWARES = (CLASSIC_FIRMWARE, CLASSIC_READ_ONLY_FIRMWARE, FIR_FIRM
 class ActivePreset:
     slot: int | None
     name: str | None
+    raw_name: bytes | None = None
 
 
 @dataclass(frozen=True)

@@ -974,17 +974,17 @@ class DspSession:
             raise DspError("read_only")
         return self._read_preset_directory()
 
-    def _read_preset_directory(self) -> PresetDirectory:
-        def active_name() -> bytes:
-            block = self._read_blocks((0,))[0]
-            return block[ACTIVE_PRESET_NAME_OFFSET:ACTIVE_PRESET_NAME_OFFSET + PRESET_NAME_SIZE]
+    def _read_active_name(self) -> bytes:
+        block = self._read_blocks((0,))[0]
+        return block[ACTIVE_PRESET_NAME_OFFSET:ACTIVE_PRESET_NAME_OFFSET + PRESET_NAME_SIZE]
 
+    def _read_preset_directory(self) -> PresetDirectory:
         try:
             slot = self._read_active_slot()
-            name = active_name()
+            name = self._read_active_name()
             flags = self._read_preset_flags()
             slots = tuple(self._read_preset_slot(index + 1, flags) for index in range(len(flags)))
-            final_name = active_name()
+            final_name = self._read_active_name()
             final_slot = self._read_active_slot()
         except InterruptedError:
             raise
@@ -994,7 +994,7 @@ class DspSession:
         if final_slot != slot or final_name != name:
             raise DspError("preset_changed")
         label = mini_name(name).rstrip(" ") if self.firmware in MINI_FIRMWARE else decode_label(name)
-        return PresetDirectory(ActivePreset(slot, label), (FACTORY_PRESET, *slots))
+        return PresetDirectory(ActivePreset(slot, label, name), (FACTORY_PRESET, *slots))
 
     def _check_preset_operation(self, baseline: PresetSlot, minimum: int) -> None:
         self._check_channel(0, editing=True)
@@ -1005,23 +1005,35 @@ class DspSession:
     def _read_store_target(self, number: int) -> PresetSlot:
         return self._read_preset_slot(number, self._read_preset_flags())
 
-    def _preflight_preset(self, number: int) -> PresetSlot:
-        if number == 0:
-            return FACTORY_PRESET
+    def _matches_reviewed_active(self, reviewed: ActivePreset, *, pending_name: bytes | None = None) -> bool:
+        if self._read_active_slot() != reviewed.slot:
+            return False
+        name = self._read_active_name()
+        matches = name == reviewed.raw_name if reviewed.raw_name is not None else decode_label(name) == reviewed.name
+        # Naming may update the active label immediately or leave it pending until flash.
+        if pending_name is not None and name.rstrip(b" \x00") == pending_name.rstrip(b" \x00"):
+            matches = True
+        return matches and self._read_active_slot() == reviewed.slot
+
+    def _preflight_preset(self, baseline: PresetSlot, reviewed_active: ActivePreset | None) -> tuple[PresetSlot, bool]:
         try:
-            return self._read_store_target(number)
+            current = self._read_store_target(baseline.number) if baseline.number else FACTORY_PRESET
+            matches = current == baseline and (reviewed_active is None or self._matches_reviewed_active(reviewed_active))
+            return current, matches
         except InterruptedError:
             raise
         except (DspError, OSError) as exc:
             self._needs_reconnect = True
             raise DspError("reconnect_required") from exc
 
-    def recall_preset(self, baseline: PresetSlot) -> tuple[Literal["verified", "stale"], PresetSlot]:
+    def recall_preset(
+        self, baseline: PresetSlot, *, reviewed_active: ActivePreset | None = None,
+    ) -> tuple[Literal["verified", "stale"], PresetSlot]:
         self._check_preset_operation(baseline, 0)
         if not baseline.occupied:
             raise DspError("preset_empty")
-        current = self._preflight_preset(baseline.number)
-        if current != baseline:
+        current, matches = self._preflight_preset(baseline, reviewed_active)
+        if not matches:
             return "stale", current
 
         self._prepare_write()
@@ -1060,14 +1072,14 @@ class DspSession:
         return "verified", current
 
     def store_preset(
-        self, baseline: PresetSlot, name: str, *, overwrite: bool,
+        self, baseline: PresetSlot, name: str, *, overwrite: bool, reviewed_active: ActivePreset | None = None,
     ) -> tuple[Literal["verified", "stale"], PresetSlot]:
         self._check_preset_operation(baseline, 1)
         if type(overwrite) is not bool or overwrite != baseline.occupied:
             raise DspError("confirm_preset_overwrite")
         raw_name = encode_preset_name(name)
-        current = self._preflight_preset(baseline.number)
-        if current != baseline:
+        current, matches = self._preflight_preset(baseline, reviewed_active)
+        if not matches:
             return "stale", current
 
         fir = self.firmware == FIR_FIRMWARE
@@ -1082,6 +1094,8 @@ class DspSession:
             # Separate the identical write ACKs with a correlated directory read.
             if self._read_store_target(current.number) != baseline:
                 raise DspError("preset_slot_changed_after_naming")
+            if reviewed_active is not None and not self._matches_reviewed_active(reviewed_active, pending_name=raw_name):
+                raise DspError("preset_changed_after_naming")
             self._prepare_write()
             self._query(0x21, (current.number,), reply_command=0x01, matches=lambda data: len(data) == 4,
                         timeout=PRESET_ACK_TIMEOUT, retry=False)

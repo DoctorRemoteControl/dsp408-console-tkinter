@@ -205,6 +205,85 @@ class BrowserHostTests(unittest.TestCase):
             self.assertEqual(len(self.host.read("fir-backup", dict(channel="Out8"))["coefficients"]), 512)
             self.host.disconnect()
 
+    def test_preset_confirmation_rechecks_the_active_slot_and_original_name(self):
+        for op, slot in (("preset-store", "U02"), ("preset-recall", "U02"), ("preset-recall", "F00")):
+            for change in ("slot", "name"):
+                with self.subTest(op=op, slot=slot, change=change), LoopbackDsp("FIR408 V0113P") as peer:
+                    peer.dsp.active_slot = 1
+                    peer.dsp.config_overrides[2] = b"Room" + bytes([0x80])
+                    peer.dsp.preset_flags[1] = 255
+                    peer.dsp.preset_names[1] = b"Stored"
+                    self.connect_peer(peer)
+                    try:
+                        version = self.host.read("presets-json", {})["settings_version"]
+                        if change == "slot":
+                            peer.dsp.active_slot = 3
+                        else:
+                            # These two raw names have the same printable rendering.
+                            peer.dsp.config_overrides[2] = b"Room" + bytes([0x81])
+                        body = dict(value=slot, arg1="New" if op == "preset-store" else "Stored",
+                                    arg2="Stored", settings_version=version)
+                        peer.dsp.requests.clear()
+                        with self.assertRaises(HostError) as changed:
+                            self.host.write(op, body)
+                        self.assertEqual(changed.exception.status, 409)
+                        self.assertFalse(any(command in (0x20, 0x21, 0x26) for command, _ in peer.dsp.requests))
+                        self.assertLessEqual(sum(command == 0x29 for command, _ in peer.dsp.requests), 1)
+                        newer = self.host.read("presets-json", {})["settings_version"]
+                        self.assertNotEqual(version, newer)
+                    finally:
+                        self.host.disconnect()
+
+    def test_preset_store_stops_before_flash_when_active_preset_changes_after_naming(self):
+        from unittest.mock import patch
+        from dsp408_controller.protocol import DspError
+
+        for firmware, change in (("DSP408 V0104", "slot"), ("FIR408 V0113P", "name")):
+            with self.subTest(firmware=firmware, change=change), LoopbackDsp(firmware) as peer:
+                peer.dsp.active_slot = 1
+                peer.dsp.config_overrides[2] = b"Live"
+                self.connect_peer(peer)
+                try:
+                    version = self.host.read("presets-json", {})["settings_version"]
+                    respond = peer.dsp.respond
+                    def change_after_name(request):
+                        result = respond(request)
+                        if request[3] == 0x26:
+                            if change == "slot":
+                                peer.dsp.active_slot = 3
+                            else:
+                                peer.dsp.config_overrides[2] = b"External".ljust(14, b" ")
+                        return result
+                    body = dict(value="U02", arg1="New", arg2="", settings_version=version)
+                    with patch.object(peer.dsp, "respond", side_effect=change_after_name), self.assertRaisesRegex(DspError, "store_unverified"):
+                        self.host.write("preset-store", body)
+                    self.assertEqual(sum(cmd == 0x26 for cmd, _ in peer.dsp.requests), 1)
+                    self.assertFalse(peer.dsp.received_flash_write)
+                    with self.assertRaisesRegex(DspError, "reconnect_required"):
+                        self.host.read("presets-json", {})
+                finally:
+                    self.host.disconnect()
+
+    def test_reviewed_store_accepts_a_firmware_that_applies_the_name_at_flash(self):
+        from unittest.mock import patch
+
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            peer.dsp.config_overrides[2] = b"Live".ljust(14, b" ")
+            self.connect_peer(peer)
+            version = self.host.read("presets-json", {})["settings_version"]
+            respond = peer.dsp.respond
+            def delayed_name(request):
+                if request[3] == 0x21:
+                    peer.dsp.config_overrides[2] = peer.dsp.pending_preset_name
+                response = respond(request)
+                if request[3] == 0x26:
+                    peer.dsp.config_overrides[2] = b"Live".ljust(14, b" ")
+                return response
+            with patch.object(peer.dsp, "respond", side_effect=delayed_name):
+                result = self.host.write("preset-store", dict(value="U02", arg1="Save", arg2="", settings_version=version))
+            self.assertEqual(result["outcome"], "verified")
+            self.assertEqual(self.host.read("presets-json", {})["active_name"], "Save")
+
     def test_preset_occupancy_and_explicit_link_resume_after_restart(self):
         from unittest.mock import patch
         from tests.test_link_group_edits import editing_peer

@@ -285,16 +285,17 @@ On DSP408 V0104 and FIR408 V0113P, open **Presets** over LAN for the active
 preset, factory preset F00 and all user slots. DSP408 V0104 has 20 user slots
 and FIR408 V0113P has 19.
 Choose a populated slot and select **Load preset** to replace the active
-configuration. The app checks the slot before sending the recall. It then
-waits for the DSP acknowledgment, verifies the active slot and name, and
+configuration. Before recall, the app rechecks the chosen slot and the active
+slot and name shown at confirmation. It then waits for the DSP acknowledgment,
+verifies the active slot and name, and
 reloads all configuration blocks before displaying the new settings.
 It checks the active slot and name again after the full read.
 An unconfirmed recall ends the session. Reconnect to verify the active state.
 
 To save the active settings, select a user slot and enter a name of 1 to
 14 printable ASCII characters. Confirm overwriting when the slot is
-occupied. The app checks the directory before naming and before starting
-the flash write. It then verifies slot occupancy and the saved name.
+occupied. The app checks the destination and the active preset before naming
+and again before writing to flash. It then verifies slot occupancy and the saved name.
 This confirms the directory entry. Verifying every stored parameter
 requires loading the preset and reading its configuration. The V0104 U20
 selector follows the original editor and is verified in simulation. Device

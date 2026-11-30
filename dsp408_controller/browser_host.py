@@ -474,11 +474,12 @@ class BrowserHost:
             slot = self._slot(directory.slots, v)
             if v != "F00" and (slot.name or "") != body.get("arg2" if op == "preset-store" else "arg1"):
                 raise HostError("The preset slot name changed.", 409)
-            checked(
-                s.recall_preset(slot)
-                if op == "preset-recall"
-                else s.store_preset(slot, body["arg1"], overwrite=slot.occupied)
-            )
+            if op == "preset-recall":
+                result = s.recall_preset(slot, reviewed_active=directory.active)
+            else:
+                result = s.store_preset(slot, body["arg1"], overwrite=slot.occupied, reviewed_active=directory.active)
+            self.snapshots.pop("presets-json", None)
+            checked(result)
             self.snapshots.clear()
             return dict(ok=True, outcome="verified")
         key = {
