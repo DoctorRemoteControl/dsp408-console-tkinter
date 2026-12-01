@@ -144,6 +144,31 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
     });
     assert.equal(observed, selected);
   }
+
+  await page.locator("#nav-common").click();
+  await page.locator("#nav-faders").click();
+  await page.locator("details[data-fader-json] summary").click();
+  const faderProfile = {
+    version: 1, name: "USB stage trim", nodes: [{ id: "trim", type: "fader", min: -6, max: 0, initial: 0 }],
+    bindings: ["gain", "limiter-threshold"].map(parameter => ({
+      source: "trim", deviceId: "@selected", channel: "Out6", parameter,
+    })),
+  };
+  await page.locator("[data-fader-json-input]").fill(JSON.stringify(faderProfile));
+  await page.locator("[data-fader-load-json]").click();
+  await page.locator("[data-fader-capture]").click();
+  await page.locator("[data-fader-enable]").click();
+  await page.locator('[data-fader-mode="live"]').waitFor();
+  await page.locator('[data-fader-control="trim"]').fill("-2");
+  await page.waitForFunction(() => document.querySelectorAll('table[data-fader-preview] tr[data-state="confirmed"]').length === 2);
+  const applied = await page.evaluate(async () => {
+    const host = await (await import("/console-adapter.js")).createHost();
+    const status = await host.request("channel-status");
+    const limits = await host.request("limiters-json");
+    return [status.channels.find(row => row.id === "Out6").gain_db,
+      limits.outputs.find(row => row.channel === "Out6").threshold_db];
+  });
+  assert.deepEqual(applied, [-22, -17]);
 });
 
 const fixture = `
