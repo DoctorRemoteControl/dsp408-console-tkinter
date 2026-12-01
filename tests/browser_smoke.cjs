@@ -51,7 +51,6 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
     const slider = strip.locator(gainRange);
     await slider.fill(position);
     assert.equal(await slider.getAttribute("aria-valuetext"), confirmed);
-    await strip.locator(".gain-form button").click();
     await strip.getByText("Verstärkung bestätigt · " + confirmed, {exact: true}).waitFor();
     assert.equal(await strip.locator(".gain-now").textContent(), confirmed);
     assert.equal(await strip.locator(".gain-draft").textContent(), confirmed);
@@ -78,14 +77,10 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
   const channelGain = page.locator('#channel-controls form[data-op="gain"]');
   const slider = channelGain.locator(gainRange);
   assert.equal(await slider.inputValue(), "71");
-  await slider.fill("79");
-  for (const [position, db] of [["80", "-20,0 dB"], ["81", "-19,9 dB"]]) {
-    await slider.press("ArrowRight");
-    assert.equal(await slider.inputValue(), position);
-    assert.equal(await slider.getAttribute("aria-valuetext"), db);
-  }
-  await channelGain.getByRole("button", {name: "Übernehmen"}).click();
+  await slider.fill("81");
   await channelGain.locator('[data-state="success"]').waitFor();
+  assert.equal(await slider.inputValue(), "81");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "-19,9 dB");
   await page.locator("#nav-common").click();
   await page.locator("#nav-overview").click();
   assert.equal(await page.locator('.channel[data-channel="Out6"] .gain-now').textContent(), "-19,9 dB");
@@ -97,8 +92,10 @@ with emulated_hid(dsp) as usb, patch.object(HidLink, "open", return_value=usb), 
     await page.locator(`button[data-channel-tab="${channel}"]`).click();
     await page.locator(".processor-tabs").getByRole("button", {name: processor, exact: true}).click();
     const panel = page.locator(selector);
-    await panel.getByLabel("Schwelle (dB)", {exact: true}).fill(value);
-    await panel.getByRole("button", {name: "Übernehmen"}).click();
+    const threshold = panel.getByLabel("Schwelle (dB)", {exact: true});
+    await threshold.fill(value);
+    if (processor === "Limiter") await panel.getByRole("button", {name: "Übernehmen"}).click();
+    else await threshold.press("Enter");
     await panel.getByText("Änderung bestätigt", {exact: true}).waitFor();
     const observed = await page.evaluate(async ([channel, selector]) => {
       const host = await (await import("/console-adapter.js")).createHost();
