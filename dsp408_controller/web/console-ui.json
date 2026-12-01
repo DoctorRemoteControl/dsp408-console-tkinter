@@ -1,5 +1,5 @@
 {
-  "revision": "c8387e8bc8cebd4ced572a3601a439c4585b6be1",
+  "revision": "8d906a4613ce43cbc2944bbccd08f30b751c6856",
   "sha256": {
     "app.js": "f46a251e1c8762597a28ea03c47d8881951e54cf88997977257aab9057f9f7de",
     "assistant-chat.js": "96da775a7950db5a5e74062cdd4917780ed8d5b5792c7e8ee1a51247130b293b",
@@ -57,7 +57,7 @@
     "settings.js": "762a4062936f9ac9698e5fe6ea923d89a70baca2b88be74e40dd35b096077f0e",
     "style.css": "dfd7468f729bf01334a96990f43671055ea4be7182ae98fb5c5271e8f4bea8a0",
     "surface-display.js": "6ed6c8bc132b20f04dc61f71ff366d88c729f5985c530fa2010eeade59a972f5",
-    "surface-editor.js": "fb810526ef4c0dfaeb7288a19e9b4d2f970fad932b446479b44edf8ca8c24018",
+    "surface-editor.js": "81fe23f9250b41924c7f9c7327c55f4fa6d9291ecd32781942c1cd6e78211189",
     "surface-layout.js": "905191aff317ed77a6a3d1d8b22b993bf3707dc60b9f2c9acbd30727b43219bd",
     "surface-library.js": "a1dee59135a516b733262d165d644a4e0569e9423454ff0383656c02c32fdd87",
     "surface-panel.css": "e2b3e1310b85646c5c912f1dc8a9b9c0fc80d6202a84efa3cd2ffafc03ace124",
