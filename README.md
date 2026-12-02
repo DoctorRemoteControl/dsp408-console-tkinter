@@ -257,8 +257,10 @@ For example, selector 38 displays as 3.6. Entering that value on another band
 selects the same position.
 
 Open **Overview → Matrix** to see the physical inputs feeding each output and
-their crosspoint gains. On LAN, select an output to apply its complete
-input assignment or change the gain of one input (−60 to 0 dB). Crosspoint
+their crosspoint gains. On a writable LAN connection, click **On** or **Off**
+to toggle that input for that output. The other input assignments keep their
+current state. Edit the gain in the same cell (−60 to 0 dB), including when
+the route is off. Crosspoint
 gains use the editor’s 0.5 dB steps below −20 dB and 0.1 dB steps above it,
 truncated toward zero. For example, entering −20.9 dB stores −20.5 dB.
 USB displays the matrix in read-only mode on DSP408 V0104 and FIR408 V0113P.
