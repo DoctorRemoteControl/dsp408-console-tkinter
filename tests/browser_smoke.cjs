@@ -277,7 +277,7 @@ test("wheel starts the standard browser, shares one TCP session and releases the
     await last.locator("#nav-overview").click();
     await compactOut.locator(".mute").waitFor({state: operation === "create" ? "hidden" : "visible"});
   }
-  await last.locator("#host-connection summary").click();
+  await last.locator("#active-device-trigger").click();
   await last.locator("#host-disconnect").click();
   await last.locator(".host-fields select").first().selectOption("simulation");
   await last.locator("#host-connect").click();
@@ -331,7 +331,7 @@ test("wheel starts the standard browser, shares one TCP session and releases the
   const witness = await ctx.newPage();
   await witness.goto(url);
   await witness.waitForFunction(() => document.querySelectorAll(".channel-led").length === 8);
-  await last.locator("#host-connection summary").click();
+  await last.locator("#active-device-trigger").click();
   await last.locator("#host-disconnect").click();
   await last.locator("#host-connect").waitFor();
   assert.equal(await last.locator(".channel-led").count(), 0);

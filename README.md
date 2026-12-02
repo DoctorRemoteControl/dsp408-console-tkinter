@@ -163,7 +163,7 @@ bytes and resets the test source, sine selector and output EQ bypass.
 
 ## Device controls
 
-**Common** shows Gain and the dynamics, delay, matrix or GEQ pages available for the connection. Gain shows levels, gain and mute.
+**Overview** shows Gain and the dynamics, delay, matrix or GEQ pages available for the connection. Gain shows levels, gain and mute.
 Choose a channel under **Inputs** or **Outputs** for its basic settings, links, PEQ, crossovers
 and available dynamics processors. Each bank remembers its last channel and editor.
 The preset button in the header opens the preset directory.
@@ -183,7 +183,7 @@ passes. Three consecutive missing blocks end the attempt. Configuration is
 displayed after a complete pass. A damaged frame or invalid block reply
 ends the attempt and reports the cause.
 
-On DSP408 V0104 or FIR408 V0113P, use the gain slider under **Common → Gain** or in the selected channel’s **Channel settings** and select **Apply**. The slider displays all 401 device gain
+On DSP408 V0104 or FIR408 V0113P, move the gain slider under **Overview → Gain** or in the selected channel’s **Channel settings**. Releasing it applies the value. The slider displays all 401 device gain
 positions in dB, moving in 0.5 dB steps from −60 to −20 dB and in 0.1 dB
 steps up to +12 dB. With the slider focused, the arrow keys move one
 position at a time, for example from −20.5 to −20.0 to −19.9 dB.
@@ -256,7 +256,7 @@ so −3.19 dB writes −3.1 dB. The console shows the original editor's 101 Q la
 For example, selector 38 displays as 3.6. Entering that value on another band
 selects the same position.
 
-Open **Common → Matrix** to see the physical inputs feeding each output and
+Open **Overview → Matrix** to see the physical inputs feeding each output and
 their crosspoint gains. On LAN, select an output to apply its complete
 input assignment or change the gain of one input (−60 to 0 dB). Crosspoint
 gains use the editor’s 0.5 dB steps below −20 dB and 0.1 dB steps above it,
