@@ -1,5 +1,5 @@
 import { t } from "./i18n.js";
-import { appendButton, button, element, makeField, option } from "./settings-fields.js";
+import { appendButton, button, element, makeField, option, trackUnappliedFields } from "./settings-fields.js";
 
 const parameters = { gain: "Gain", "limiter-threshold": "Limiter threshold" };
 const offlineChannels = [
@@ -89,6 +89,7 @@ export function mountSurfaceTargets(parent, { compiled, getWidget, accept, getEn
   const channel = makeField({ label: t("Target channel"), choices: [] });
   const parameter = makeField({ label: t("Target parameter"), choices: [] });
   const submit = button(t("Add DSP target"), "submit", "link");
+  const targetEdits = trackUnappliedFields(submit);
   const conflict = element("div", "surface-target-conflict");
   const message = element("p");
   message.setAttribute("role", "status");
@@ -119,6 +120,12 @@ export function mountSurfaceTargets(parent, { compiled, getWidget, accept, getEn
     closeConflict();
   }
 
+  function showConflict(current, widget, controls) {
+    const names = controls.map(id => controlName(current, id)).join(" + ");
+    conflict.hidden = false;
+    message.textContent = t("{0} already controls this target. Add its offset to {1}?", names, widget.label);
+  }
+
   function addTarget(combine = false) {
     const current = compiled();
     const widget = getWidget();
@@ -126,9 +133,7 @@ export function mountSurfaceTargets(parent, { compiled, getWidget, accept, getEn
     const target = { channel: channel.field.value, parameter: parameter.field.value };
     const result = connectSurfaceTarget(current, widget.control, target, { combine });
     if (result.conflict) {
-      const names = result.conflict.map(id => controlName(current, id)).join(" + ");
-      conflict.hidden = false;
-      message.textContent = t("{0} already controls this target. Add its offset to {1}?", names, widget.label);
+      showConflict(current, widget, result.conflict);
       addOffsets.focus();
     } else if (result.surface && accept(result.surface)) {
       channel.field.focus();
@@ -164,11 +169,18 @@ export function mountSurfaceTargets(parent, { compiled, getWidget, accept, getEn
   });
 
   return {
+    pendingAction() {
+      if (!panel.hidden) return conflict.hidden ? targetEdits.pendingAction() : addOffsets;
+    },
     update() {
       const widget = getWidget();
+      const sameControl = widget && selectedWidget?.id === widget.id && selectedWidget.control === widget.control;
+      selectedWidget = widget;
       panel.hidden = widget?.type !== "fader";
-      closeConflict();
-      if (panel.hidden) return;
+      if (panel.hidden) {
+        closeConflict();
+        return;
+      }
 
       const current = compiled();
       const environment = getEnvironment();
@@ -181,12 +193,20 @@ export function mountSurfaceTargets(parent, { compiled, getWidget, accept, getEn
           !bindings.some(binding => sameTarget(binding, { channel: id, parameter }))) }))
         .filter(({ parameters }) => parameters.length);
 
-      const preferred = selectedWidget === widget.id ? channel.field.value : "Out1";
-      const previousParameter = selectedWidget === widget.id ? parameter.field.value : "";
-      selectedWidget = widget.id;
+      const preferred = sameControl ? channel.field.value : "Out1";
+      const previousParameter = sameControl ? parameter.field.value : "";
+      const pending = sameControl && targetEdits.pendingAction();
+      const awaitingCombination = sameControl && !conflict.hidden;
       channel.field.replaceChildren(...channels.map(({ id, label }) => option(id, label)));
       if (channels.some(({ id }) => id === preferred)) channel.field.value = preferred;
       resetParameters(previousParameter);
+      const retained = preferred === channel.field.value && previousParameter === parameter.field.value;
+      if (!pending || !retained) targetEdits.reset();
+      if (awaitingCombination && retained) {
+        const target = { channel: preferred, parameter: previousParameter };
+        const { conflict: controls } = connectSurfaceTarget(current, widget.control, target);
+        if (controls) showConflict(current, widget, controls);
+      }
       empty.hidden = bindings.length !== 0;
       list.replaceChildren(...bindings.map(binding => drawBinding(current, widget, binding)));
       form.hidden = channels.length === 0;
