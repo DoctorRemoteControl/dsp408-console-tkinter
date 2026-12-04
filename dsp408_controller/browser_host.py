@@ -277,10 +277,13 @@ class BrowserDevice:
             if self.simulator:
                 result["simulation_revision"] = self.simulation.revision
         elif op == "fir-backup":
-            index = CHANNELS.index(channel)
-            result = dict(
-                channel=channel, name=s.channel_names[index] or "", coefficients=s.read_fir_coefficients(index)
-            )
+            try:
+                name, coefficients = s.read_fir_backup(CHANNELS.index(channel))
+            except DspError as error:
+                if error.code == "fir_coefficients_unavailable":
+                    raise HostError("The DSP has no readable FIR coefficients for this channel.", 409) from error
+                raise
+            result = dict(channel=channel, name=name, coefficients=coefficients)
         elif op == "fir-mode-json":
             mode = s.read_fir_mode(CHANNELS.index(channel))
             result = self._record((op, channel), mode, dict(channel=channel, mode=mode))

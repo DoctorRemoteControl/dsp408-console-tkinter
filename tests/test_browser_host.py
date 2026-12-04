@@ -7,6 +7,7 @@ from struct import pack
 from dsp408_controller.browser_host import BrowserHost, HostError
 from dsp408_controller.link_groups import LinkEditStore
 from dsp408_controller.protocol import DspError, MINI_FIRMWARE
+from tests.test_fir_export import RAW_VALUES, window_data
 from tests.test_session import LoopbackDsp
 
 
@@ -32,6 +33,31 @@ class BrowserHostTests(unittest.TestCase):
         self.host.disconnect()
         self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})
         self.assertEqual(self.host.read("presets-json", {})["slots"][1]["name"], "Bühne €")
+
+    def test_fir_backup_reads_the_live_stored_filename_and_coefficients(self):
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            self.connect_peer(peer)
+            for index, channel, address, name in (
+                (0, "InA", 1460, b"Low A"),
+                (1, "InB", 1468, b""),
+                (11, "Out8", 1548, b"High 8"),
+            ):
+                with self.subTest(channel=channel):
+                    peer.dsp.config_overrides[address] = name.ljust(8, b"\x00")
+                    peer.dsp.fir_window_data = window_data(index)
+                    result = self.host.read("fir-backup", {"channel": channel})
+                    self.assertEqual((result["firmware"], result["channel"], result["name"]),
+                                     ("FIR408 V0113P", channel, name.decode()))
+                    self.assertEqual(pack("<512f", *result["coefficients"]), RAW_VALUES)
+            self.assertFalse(peer.dsp.received_write)
+
+    def test_fir_backup_reports_an_empty_first_window_as_unavailable(self):
+        with LoopbackDsp("FIR408 V0113P") as peer:
+            self.connect_peer(peer)
+            peer.dsp.fir_window_data = {0: b"\xff" * 52}
+            with self.assertRaises(HostError) as raised:
+                self.host.read("fir-backup", {"channel": "InA"})
+            self.assertEqual(raised.exception.status, 409)
 
     def test_meter_poll_observes_settings_changes_from_a_second_tab(self):
         self.host.connect({"transport": "simulation", "id": MINI_FIRMWARE[0]})

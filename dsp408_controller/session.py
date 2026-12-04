@@ -60,6 +60,8 @@ METER_GRACE_TIMEOUT = 1.2
 STARTUP_READ_TIMEOUT = 0.5
 PRESET_ACK_TIMEOUT = 10.0
 FIR_EXPORT_TIMEOUT = 10.0
+FIR_FILENAME_OFFSET = 1460
+FIR_FILENAME_SIZE = 8
 LINK_EDIT_ACK_TIMEOUT = 10.0
 MAX_CONFIGURATION_PASSES = 3
 MAX_CONSECUTIVE_MISSES = 3
@@ -807,6 +809,15 @@ class DspSession:
         target = encode_compressor(self.firmware, values, baseline)
         blocks = compressor_blocks(self.firmware, index)
         return self._set_dynamics(index, 0x30, target, baseline, blocks, decode_compressor)
+
+    def read_fir_backup(self, index: int) -> tuple[str, tuple[float, ...]]:
+        coefficients = self.read_fir_coefficients(index)
+        address = FIR_FILENAME_OFFSET + index * FIR_FILENAME_SIZE
+        blocks = range(address // BLOCK_SIZE, (address + FIR_FILENAME_SIZE - 1) // BLOCK_SIZE + 1)
+        record = _read_field(address, FIR_FILENAME_SIZE, self._read_blocks(blocks))
+        if record is None:
+            raise DspError("configuration_incomplete")
+        return decode_label(record) or "", coefficients
 
     def read_fir_coefficients(self, index: int) -> tuple[float, ...]:
         self._check_channel(index)
